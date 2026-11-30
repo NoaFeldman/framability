@@ -11,7 +11,9 @@ Per model (coarse grid, --stride):
             smaller frame is a valid larger frame -- and never above the
             Hermitian value, a real frame being a complex frame),
         real_rate_heis_{4,8,12}  earlier Hermitian run at the same points
-            (same monotone envelope),
+            (same monotone envelope): the value the worker stored, else the
+            Hermitian panel file the paper figure uses
+            (paper_rate_panels_plot.case_files, subsampled to the coarse grid),
         gain_{4,8,12} = real - complex,  imag_{4,8,12}  ||Im S|| / ||S|| of
             the best complex frame, label_{4,8,12}
     <out_root>/<model>_complex_rate_panels.png
@@ -91,6 +93,27 @@ def round_gain(args, m: int, r: int) -> tuple[float, int, int]:
 # ---------------------------------------------------------------------------
 #  Panels
 # ---------------------------------------------------------------------------
+def hermitian_panels(model: str, stride: int, shape: tuple) -> dict:
+    """{d_ext: (Hermitian rate on the coarse grid, 'file:key')} from the panel
+    files of the earlier Hermitian runs that the paper figure reads (seeded
+    panels, for d_ext 4 also the original rate panels).  Fallback for points
+    where the worker did not find that run's per-point files."""
+    from paper_rate_panels_plot import case_files, SOURCES, load_panel
+    try:
+        _, files = case_files(model)
+    except ValueError:
+        return {}
+    spec = MODELS[model]
+    files = dict(files, full=((len(spec.p1_vals), len(spec.p2_vals)), stride))
+    cache: dict = {}
+    out = {}
+    for m in D_EXTS:
+        Z, src = load_panel(files, SOURCES[f'heis{m}'], shape, cache)
+        if Z is not None:
+            out[m] = (Z, src)
+    return out
+
+
 def collect_model(model: str, args) -> dict:
     spec = MODELS[model]
     p1, p2 = grid(model, args.stride)
@@ -129,6 +152,13 @@ def collect_model(model: str, args) -> dict:
                     g[f'c_{m}'][ix, iy] = v
                     g[f'imag_{m}'][ix, iy] = imag_fraction(S)
                     g[f'label_{m}'][ix, iy] = lab
+
+    for m, (Z, src) in hermitian_panels(model, args.stride, (nx, ny)).items():
+        fill = ~np.isfinite(g[f'real_{m}']) & np.isfinite(Z)
+        if fill.any():
+            g[f'real_{m}'] = np.where(fill, Z, g[f'real_{m}'])
+            print(f'  [{model}] Hermitian d_ext {m}: {int(fill.sum())} points from {src}',
+                  flush=True)
 
     out = {'model': model, 'dim': spec.dim, 'stride': args.stride,
            f'{spec.p1_name}_vals': p1, f'{spec.p2_name}_vals': p2,

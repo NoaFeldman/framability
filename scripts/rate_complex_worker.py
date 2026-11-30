@@ -500,11 +500,15 @@ def main() -> None:
                                            if args.stage == 'refine' else '')
           + f'] chunk {args.task_id}/{args.n_chunks}: {len(mine)} of {len(pts)} points '
           f'({", ".join(args.models)}; stride {args.stride})', flush=True)
-    for mdl, ix, iy in mine:
+    for i, (mdl, ix, iy) in enumerate(mine, 1):
+        t_pt = time.perf_counter()
         try:
             run(mdl, ix, iy, args)
         except Exception as e:                              # noqa: BLE001
             print(f'  ERROR {mdl} ({ix},{iy}): {type(e).__name__}: {e}', flush=True)
+        # progress line, read by scripts/rate_complex_status.py
+        print(f'  [point {i}/{len(mine)}] {mdl} ({ix},{iy}): '
+              f'{time.perf_counter() - t_pt:.0f}s', flush=True)
 
 
 if __name__ == '__main__':
