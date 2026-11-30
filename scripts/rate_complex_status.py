@@ -15,6 +15,9 @@ Read-only progress report of the complex-frame rate pipeline
 Usage (login node, repo root or anywhere):
     .venv/bin/python scripts/rate_complex_status.py
     .venv/bin/python scripts/rate_complex_status.py --models model4 model10
+    # a run under another job-name prefix (submit_rate_complex.sh JP=...):
+    .venv/bin/python scripts/rate_complex_status.py --jp rc3x --models model3x \\
+        --log logs/submit_rate_complex_model3x.log
 """
 from __future__ import annotations
 
@@ -33,20 +36,23 @@ sys.path.insert(0, str(ROOT))
 
 DEFAULT_MODELS = ('model4', 'model10', 'model14', 'model15',
                   'dicke_dec_N100', 'dicke_dec_k025_N100')
-JP = 'rc_'
+JP = 'rc_'                       # job-name prefix + '_' (set from --jp in main)
 BASE = re.compile(r'^pt_\d{3}_\d{3}\.npz$')
 D12 = re.compile(r'^pt_\d{3}_\d{3}_d12\.npz$')
 REF = re.compile(r'^pt_\d{3}_\d{3}_refine_d(\d+)_r(\d\d)\.npz$')
-LOG = re.compile(r'^ratecplx_(rc_[a-z0-9]+)_(\d+)_(\d+)\.out$')
+LOG = re.compile(r'^ratecplx_(rc_[a-z0-9]+)_(\d+)_(\d+)\.out$')     # rebuilt in main
 HEAD = re.compile(r'chunk (\d+)/(\d+): (\d+) of (\d+) points')
 SECS = re.compile(r'\((\d+)s\)\s*$')
 POINT = re.compile(r'\[point (\d+)/(\d+)\].*: (\d+)s\s*$')
 
-# per-point budget of each stage (worker defaults; checked inside the polishes)
-BUDGET = {'rc_seed': 'd4 (minutes) + d8 search <= 60 min + certification',
-          'rc_d12': 'd12 search <= 40 min + certification',
-          'rc_ref8': '<= 30 min (rate-0 points: seconds)',
-          'rc_ref12': '<= 30 min (rate-0 points: seconds)'}
+# per-point budget of each stage (worker defaults; checked inside the polishes),
+# keyed by the job name without the prefix
+BUDGET = {'seed': 'd4 (minutes) + d8 search <= 60 min + certification',
+          'recert': 'one certification per frame stored with rate inf (seconds '
+                    'to minutes); tasks with none end at once',
+          'd12': 'd12 search <= 40 min + certification',
+          'ref8': '<= 30 min (rate-0 points: seconds)',
+          'ref12': '<= 30 min (rate-0 points: seconds)'}
 
 REASONS = {
     'Priority': 'other jobs have higher priority (fair share: recent usage of you '
@@ -112,7 +118,7 @@ def queue(user: str) -> list:
                          elapsed=slurm_seconds(f[4]), limit=slurm_seconds(f[5])))
     print(f'== 1. queue ({time.strftime("%Y-%m-%d %H:%M")})')
     if not rows:
-        print('  no rc_* jobs queued')
+        print(f'  no {JP}* jobs queued')
         return rows
     seen = set()
     for job, name in sorted({(r['job'], r['name']) for r in rows}):
@@ -164,6 +170,7 @@ def disk(models, stride: int, out_root: Path) -> None:
         names = [f.name for f in folder.iterdir()] if folder.is_dir() else []
         ns = sum(bool(BASE.match(x)) for x in names)
         n12 = sum(bool(D12.match(x)) for x in names)
+        nrc = sum('_recert_' in x and '.tmp' not in x for x in names)
         ref = {}
         for x in names:
             mt = REF.match(x)
@@ -172,7 +179,8 @@ def disk(models, stride: int, out_root: Path) -> None:
                 c, last = ref.get(d, (0, 0))
                 ref[d] = (c + 1, max(last, r))
         rtxt = '   '.join(f'd{d}: {c}, r{last:02d}' for d, (c, last) in sorted(ref.items()))
-        print(f'  {model:22s} {ns:4d}/{n:<4d} {n12:4d}/{n:<4d}   {rtxt or "-"}')
+        print(f'  {model:22s} {ns:4d}/{n:<4d} {n12:4d}/{n:<4d}   {rtxt or "-"}'
+              + (f'   recert files: {nrc}' if nrc else ''))
         tot_s, tot_12, tot_n = tot_s + ns, tot_12 + n12, tot_n + n
     print(f'  {"all":22s} {tot_s:4d}/{tot_n:<4d} {tot_12:4d}/{tot_n:<4d}')
 
@@ -208,25 +216,25 @@ def parse_log(path: Path) -> dict:
             done = True
     if n_new:
         return dict(K=K, n_tot=n_tot, processed=n_new, times=t_new, done=done)
-    refine = '_rc_ref' in path.name
+    refine = f'_{JP}ref' in path.name
     return dict(K=K, n_tot=n_tot, processed=None if refine else n_old,
                 times=t_old, done=done)
 
 
 def stage(rows: list, logs: Path) -> None:
     jobs = sorted({(int(r['job']), r['name']) for r in rows
-                   if r['name'] != 'rc_collect' and r['job'].isdigit()})
+                   if r['name'] != f'{JP}collect' and r['job'].isdigit()})
     if jobs:
         jid, name = jobs[-1]
     else:
-        cand = [p for p in logs.glob('ratecplx_rc_*.out') if LOG.match(p.name)]
+        cand = [p for p in logs.glob(f'ratecplx_{JP}*.out') if LOG.match(p.name)]
         if not cand:
             print('\n== 4. stage: no worker logs yet')
             return
         mt = LOG.match(max(cand, key=lambda p: p.stat().st_mtime).name)
         name, jid = mt[1], int(mt[2])
     print(f'\n== 4. stage {name} (array job {jid})')
-    print(f'  budget per point: {BUDGET.get(name, "?")}')
+    print(f'  budget per point: {BUDGET.get(name[len(JP):], "?")}')
 
     acct = Counter()
     for ln in sh(['sacct', '-j', str(jid), '-X', '-n', '-P', '-o', 'JobID,State']).splitlines():
@@ -295,7 +303,12 @@ def main() -> None:
     p.add_argument('--stride', type=int, default=2)
     p.add_argument('--out_root', default='results_rate_complex')
     p.add_argument('--log', default='logs/submit_rate_complex.log')
+    p.add_argument('--jp', default='rc',
+                   help='job-name prefix of the run (submit_rate_complex.sh JP)')
     args = p.parse_args()
+    global JP, LOG
+    JP = args.jp + '_'
+    LOG = re.compile(rf'^ratecplx_({re.escape(JP)}[a-z0-9]+)_(\d+)_(\d+)\.out$')
     user = getpass.getuser()
     rows = queue(user)
     driver(user, ROOT / args.log)

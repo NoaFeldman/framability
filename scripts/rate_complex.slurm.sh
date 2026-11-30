@@ -6,6 +6,7 @@
 #  N_CHUNKS takes points t, t + N_CHUNKS, ... (mixed models, balanced load).
 #
 #    STAGE=seed                    Pauli, stabilizer-3, complex d_ext 4 and 8
+#    STAGE=recert                  re-certify frames stored with rate inf
 #    STAGE=d12                     complex d_ext 12 (needs the seed stage)
 #    STAGE=refine D_EXT=m ROUND=r  one neighbour-transfer + basin-hopping round
 #
@@ -26,7 +27,7 @@
 #SBATCH --output=logs/ratecplx_%x_%A_%a.out
 #SBATCH --error=logs/ratecplx_%x_%A_%a.err
 
-STAGE=${STAGE:?set STAGE (seed | d12 | refine)}
+STAGE=${STAGE:?set STAGE (seed | recert | d12 | refine)}
 MODELS=${MODELS:-"model4 model10 model14 model15 dicke_dec_N100 dicke_dec_k025_N100"}
 STRIDE=${STRIDE:-2}
 OUT_ROOT=${OUT_ROOT:-results_rate_complex}

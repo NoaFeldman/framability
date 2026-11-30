@@ -34,6 +34,8 @@ Stages (--stage):
           followed by a bundle polish) until --hops or --max_seconds;
           written only if the certified rate drops
           -> pt_<ix>_<iy>_refine_d<m>_r<NN>.npz  (rate_<m>, rate_<m>_prev)
+  recert  re-certify stored frames whose certification came out inf (rate
+          LP < 1.3)  -> pt_<ix>_<iy>_recert_d<m>_<source>.npz
 
 Every stored rate is certified (independent per-column LP) and is a rigorous
 upper bound of the complex-frame optimum; seeding with the Hermitian optima
@@ -91,7 +93,8 @@ from framability_rate_frames import pauli_rate, stabilizer_3_rate         # noqa
 #   1.0-complex-panels : first version
 #   1.1-deadlines      : per-point caps enforced inside polishes / Nelder-Mead,
 #                        refine point order rotated per round (rate 1.2 solver)
-PIPELINE_VERSION = '1.1-deadlines'
+#   1.2-recert         : recert stage (frames whose certification failed)
+PIPELINE_VERSION = '1.2-recert'
 DEFAULT_MODELS = ('model4', 'model10', 'model14', 'model15',
                   'dicke_dec_N100', 'dicke_dec_k025_N100')
 D_EXTS = (4, 8, 12)
@@ -430,7 +433,49 @@ def stage_refine(model: str, ix: int, iy: int, args) -> None:
           f'({time.perf_counter() - t0:.0f}s)', flush=True)
 
 
-STAGES = {'seed': stage_seed, 'd12': stage_d12, 'refine': stage_refine}
+def stage_recert(model: str, ix: int, iy: int, args) -> None:
+    """Re-certify every stored frame whose certification failed (rate_<m> =
+    inf with S_<m> kept; rate-LP versions < 1.3 could fail spuriously).  One
+    file per frame, pt_<ix>_<iy>_recert_d<m>_<source>.npz, written only if the
+    new certified rate is finite; best_in reads it like any other file, so
+    the point re-enters d12 seeding, refine rounds and the panels."""
+    folder = model_dir(args.out_root, model, args.stride)
+    todo = []
+    for f in point_files(folder, ix, iy):
+        if '_recert_' in f.name:
+            continue
+        try:
+            d = np.load(f, allow_pickle=True)
+        except Exception:                                   # noqa: BLE001
+            continue
+        for m in D_EXTS:
+            if f'rate_{m}' in d.files and f'S_{m}' in d.files \
+                    and not np.isfinite(float(d[f'rate_{m}'])):
+                src = f.stem[len(f'pt_{ix:03d}_{iy:03d}'):].lstrip('_') or 'seed'
+                lab = str(d[f'label_{m}']) if f'label_{m}' in d.files else src
+                todo.append((m, src, _as_frame_array(d[f'S_{m}']), lab))
+    if not todo:
+        return
+    hdr = point_header(model, ix, iy, args)
+    A = generator(model, hdr['p1'], hdr['p2'])
+    for m, src, S, lab in todo:
+        out_f = folder / f'pt_{ix:03d}_{iy:03d}_recert_d{m}_{src}.npz'
+        if out_f.exists():
+            continue
+        t0 = time.perf_counter()
+        mu = certify(S, A)
+        if not np.isfinite(mu):
+            print(f'  recert {model} ({ix},{iy}) d{m} [{src}]: still inf', flush=True)
+            continue
+        save(out_f, **hdr, **{f'rate_{m}': mu, f'S_{m}': S, f'label_{m}': f'{lab} recert',
+                              f'imag_{m}': imag_fraction(S), 'source': src,
+                              't': time.perf_counter() - t0})
+        print(f'  saved {model} {out_f.name}: d{m}={mu:.5f} [{lab}] '
+              f'({time.perf_counter() - t0:.0f}s)', flush=True)
+
+
+STAGES = {'seed': stage_seed, 'd12': stage_d12, 'refine': stage_refine,
+          'recert': stage_recert}
 
 
 # ---------------------------------------------------------------------------

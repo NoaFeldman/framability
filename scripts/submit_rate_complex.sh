@@ -11,6 +11,8 @@
 #                (multistart bundle polish), seeded with the Hermitian optima
 #                of the earlier runs and clock-ladder frames; resubmitted once
 #                if a wall-time kill left points out
+#    1b. recert  re-certify frames stored with rate inf (spurious LP failures
+#                of rate LP < 1.3), so those points enter d12, refine, panels
 #    2. d12      complex d_ext 12, seeded with this run's d_ext 8; resubmitted
 #                once
 #    3. refine   rounds per d_ext in REFINE_DEXTS (default "8 12"): neighbour
@@ -30,11 +32,19 @@
 #  Run on the login node (stages use sbatch --wait):
 #      nohup bash scripts/submit_rate_complex.sh > logs/submit_rate_complex.log 2>&1 &
 #
-#  Knobs (env): MODELS, STRIDE (2), OUT_ROOT (results_rate_complex), OLD_ROOTS
+#  A second run on OTHER models can go alongside, under its own job-name
+#  prefix JP (each model writes only its own folder <model>_s<STRIDE>), e.g.
+#  model3x (41 x 26 points: gamma 0..16, gamma' 0..10, step 0.4):
+#      MODELS=model3x JP=rc3x N_REF=8 nohup bash scripts/submit_rate_complex.sh \
+#          > logs/submit_rate_complex_model3x.log 2>&1 &
+#
+#  Knobs (env): MODELS, JP (job-name prefix, rc), STRIDE (2),
+#  OUT_ROOT (results_rate_complex), OLD_ROOTS
 #  ("model:root ..." overrides of the earlier Hermitian runs), N_TASKS (200),
 #  REFINE_DEXTS ("8 12"), N_REF (99), MIN_GAIN (1e-3), PATIENCE (2),
-#  SEED_TIME (24:00:00), D12_TIME (24:00:00), REF_TIME (12:00:00),
-#  SKIP_SEED=1, SKIP_D12=1, SKIP_REF=1, SKIP_PLOT=1, PAPER_DIR, PY
+#  SEED_TIME (24:00:00), RECERT_TIME (04:00:00), D12_TIME (24:00:00),
+#  REF_TIME (12:00:00), SKIP_SEED=1, SKIP_RECERT=1, SKIP_D12=1, SKIP_REF=1,
+#  SKIP_PLOT=1, PAPER_DIR, PY
 #  (.venv/bin/python), and every variable of scripts/rate_complex.slurm.sh.
 # ============================================================
 set -euo pipefail
@@ -53,7 +63,7 @@ N_REF="${N_REF:-99}"
 MIN_GAIN="${MIN_GAIN:-1e-3}"
 PATIENCE="${PATIENCE:-2}"
 PY="${PY:-.venv/bin/python}"
-JP="rc"
+JP="${JP:-rc}"                       # job-name prefix: a different one per concurrent run
 TAG="[rate complex]"
 mkdir -p logs "$OUT_ROOT"
 
@@ -99,6 +109,15 @@ fi
 read -r done total < <(count seed)
 echo "$TAG stage 1: ${done}/${total} points seeded"
 
+# ---- 1b. re-certify stored frames whose certification came out inf ----------
+#  (rate LP < 1.3 could fail spuriously; such points had no d8 / d12 value,
+#  were skipped by refine and never got a d12 search).  Tasks with nothing to
+#  re-check end in seconds.
+if [ "${SKIP_RECERT:-0}" != "1" ]; then
+    echo "$TAG stage 1b: re-certify frames stored with rate inf"
+    run_array "${JP}_recert" "${RECERT_TIME:-04:00:00}" STAGE=recert
+fi
+
 # ---- 2. complex d_ext 12 -----------------------------------------------------
 if [ "${SKIP_D12:-0}" != "1" ]; then
     for attempt in 1 2; do
@@ -137,7 +156,7 @@ fi
 
 # ---- 4. panels and figures ---------------------------------------------------
 if [ "${SKIP_PLOT:-0}" != "1" ]; then
-    pid=$(sbatch --parsable scripts/rate_complex_collect.slurm.sh)
+    pid=$(sbatch --parsable --job-name="${JP}_collect" scripts/rate_complex_collect.slurm.sh)
     echo "$TAG stage 4: collect / figure job ${pid%%;*} -> ${OUT_ROOT}/<model>_complex_rate_panels.png," \
          "${PAPER_DIR:-results_plots/paper}/<model>_complex_rate_panels.pdf"
 fi

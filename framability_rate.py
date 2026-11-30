@@ -89,7 +89,10 @@ from two_qubit_lindbladian import qubit_d
 #                           column-generation LP (real frames unchanged)
 #   1.2-complex-percol    : complex frames solved column by column (small
 #                           LPs, pruned max, warm phase sets); same values
-RATE_VERSION = '1.2-complex-percol'
+#   1.3-robust-lp         : HiGHS retry ladder, a failed later round keeps the
+#                           last good solve, the reference falls back to the
+#                           per-column kernel (spurious inf certifications)
+RATE_VERSION = '1.3-robust-lp'
 
 _N_S = qubit_d ** 2          # 4 rows of S
 
@@ -272,6 +275,8 @@ def generator_log_norm_reference(D, A, *, return_cols=False, target=None):
         cols = np.empty(D.shape[1])
         for j in range(D.shape[1]):
             r = _complex_lp(D, Y, mode='sum', blocks=[j])
+            if r is None:           # second opinion: the per-column kernel, cold
+                r = _complex_cols(D, Y, blocks=[j], prune=False, warm=False)
             if r is None:
                 return (np.inf, None) if return_cols else np.inf
             cols[j] = r['cols'][0]
@@ -308,6 +313,26 @@ def generator_log_norm_reference(D, A, *, return_cols=False, target=None):
 # ---------------------------------------------------------------------------
 #  Complex-coefficient LP (column generation over coefficient phases)
 # ---------------------------------------------------------------------------
+def _highs(c, *, A_eq, b_eq, bounds, opts, A_ub=None, b_ub=None):
+    """linprog with HiGHS and a fallback ladder for spurious failures (status
+    4 / spurious infeasibility at the tight tolerances of the complex solver):
+    the given options, HiGHS default tolerances, presolve off, interior point.
+    Returns the first successful result (status 0), else the last attempt
+    (None if every attempt raised)."""
+    base = {} if opts.get('time_limit') is None else {'time_limit': opts['time_limit']}
+    res = None
+    for method, o in (('highs', opts), ('highs', base),
+                      ('highs', dict(base, presolve=False)), ('highs-ipm', base)):
+        try:
+            res = linprog(c, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b_eq,
+                          bounds=bounds, method=method, options=o)
+        except ValueError:
+            continue
+        if res.status == 0:
+            return res
+    return res
+
+
 def _complex_lp(D, Y, *, mode='max', blocks=None, n_phase=None,
                 max_rounds=None, tol=None, time_limit=None):
     """Complex column log-norm problem for the target columns `blocks`:
@@ -332,7 +357,11 @@ def _complex_lp(D, Y, *, mode='max', blocks=None, n_phase=None,
     H is feasible, so the reported per-column costs (exact moduli of H) are
     always valid upper bounds.
 
-    Returns None (LP failure / time limit) or dict(cols, H, W, rounds,
+    Every solve goes through the _highs retry ladder; a solve that still
+    fails after the first ends the loop with the last successful one (its H
+    is a valid certificate, converged = False).
+
+    Returns None (the first solve failed) or dict(cols, H, W, rounds,
     converged): cols = exact column costs of the blocks, H (M x len(blocks))
     complex certificate columns, W (n x len(blocks)) complex witnesses
     normalised to w^H d_j = 1 (NaN for a 'max' block of zero weight)."""
@@ -372,11 +401,11 @@ def _complex_lp(D, Y, *, mode='max', blocks=None, n_phase=None,
     opts = dict(time_limit=time_limit, dual_feasibility_tolerance=1e-9,
                 primal_feasibility_tolerance=1e-9)
     res = None
+    good = None                     # phase set of the last successful solve
     converged = False
     rounds = 0
     obj_hist = []
     for rounds in range(1, max_rounds + 1):
-        sol_b, sol_k, sol_t = lam_b, lam_k, lam_t     # phase set of this solve
         n_lam = lam_b.size
         n_var = off + n_g + n_lam
         # ---- equality matrix (COO) --------------------------------------
@@ -408,10 +437,14 @@ def _complex_lp(D, Y, *, mode='max', blocks=None, n_phase=None,
         bounds = np.zeros((n_var, 2))
         bounds[:off + n_g, 0] = -np.inf
         bounds[:, 1] = np.inf
-        res = linprog(c, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b_eq,
-                      bounds=bounds, method='highs', options=opts)
-        if res.status != 0:
-            return None
+        r_try = _highs(c, A_eq=A_eq, b_eq=b_eq, bounds=bounds, opts=opts,
+                       A_ub=A_ub, b_ub=b_ub)
+        if r_try is None or r_try.status != 0:
+            if good is None:
+                return None
+            break                   # keep the last successful solve (valid H)
+        res = r_try
+        good = (lam_b, lam_k, lam_t)
         y = getattr(getattr(res, 'eqlin', None), 'marginals', None)
         if y is None:                                   # no duals: stop here
             break
@@ -441,7 +474,8 @@ def _complex_lp(D, Y, *, mode='max', blocks=None, n_phase=None,
         lam_k = np.concatenate([lam_k, kk])
         lam_t = np.concatenate([lam_t, np.arctan2(beta[bb, kk], alpha[bb, kk])])
 
-    # ---- certificate and exact costs (phase set of the LAST solve) -----
+    # ---- certificate and exact costs (phase set of the last good solve) -----
+    sol_b, sol_k, sol_t = good
     x = res.x
     H = np.zeros((M, nb), dtype=complex)
     H[blocks, np.arange(nb)] = x[off + 2 * np.arange(nb)] + 1j * x[off + 2 * np.arange(nb) + 1]
@@ -509,11 +543,14 @@ class _ColumnGen:
         bounds = np.zeros((2 + L, 2))
         bounds[:2, 0] = -np.inf
         bounds[:, 1] = np.inf
-        res = linprog(c, A_eq=np.hstack([self.G, self.V]), b_eq=self.y2,
-                      bounds=bounds, method='highs', options=self.opts)
+        res = _highs(c, A_eq=np.hstack([self.G, self.V]), b_eq=self.y2,
+                     bounds=bounds, opts=self.opts)
         self.rounds += 1
-        if res.status != 0:
-            self.failed = True
+        if res is None or res.status != 0:
+            if self.h is None:
+                self.failed = True              # no feasible solve at all
+            else:
+                self.stalled = True             # keep the last solve (valid h)
             return
         x = res.x
         lam = x[2:]
