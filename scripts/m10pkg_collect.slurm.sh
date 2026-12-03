@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-#  Single job, one node: stage 2 of the model10 package test
+#  Single job, one node (8 cores): stage 2 of the model10 package test
 #  (scripts/m10pkg_collect.py).  Loads stage 1 from results_m10pkg/<scan>/,
 #  computes anything stage 1 left out, runs REFINE_PASSES neighbour-
 #  refinement passes on all cores of the job, saves results_m10pkg/<scan>.json
@@ -13,8 +13,8 @@
 
 #SBATCH --job-name=m10pkg_collect
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=32
-#SBATCH --mem=32G
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=16G
 #SBATCH --time=24:00:00
 #SBATCH --output=logs/m10pkg_collect_%j.out
 #SBATCH --error=logs/m10pkg_collect_%j.err
