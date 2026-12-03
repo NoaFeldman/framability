@@ -37,6 +37,20 @@ Stages (--stage):
   recert  re-certify stored frames whose certification came out inf (rate
           LP < 1.3)  -> pt_<ix>_<iy>_recert_d<m>_<source>.npz
 
+Tracks (--frames): 'complex' (default; folder <model>_s<stride>) or 'real'
+(Hermitian frames, real coefficients, the same stages and budgets; folder
+<model>_s<stride>_real).  The complex track also takes the real track's
+frames at the same point as seeds (seed / d12 / refine), so it ends at or
+below it wherever the real track got there first.
+
+--p2_only v ...: run only the points whose second parameter is one of the
+values (a cut; the other points can be run later, finished points are
+skipped).
+
+A point whose stored frames are all inf (failed search or certification)
+is no longer skipped: d12 starts from its d_ext 4 frame, refine from its
+neighbours' frames and its padded smaller frames.
+
 Every stored rate is certified (independent per-column LP) and is a rigorous
 upper bound of the complex-frame optimum; seeding with the Hermitian optima
 makes it <= the earlier Hermitian value at every point, and padding makes it
@@ -54,6 +68,8 @@ Usage:
     python scripts/rate_complex_worker.py --stage seed --point model4:3:5
     python scripts/rate_complex_worker.py --stage refine --d_ext 8 --round 1 \\
         --task_id 0 --n_chunks 200
+    python scripts/rate_complex_worker.py --stage seed --frames real \\
+        --models model14x --p2_only 0.4 --task_id 0 --n_chunks 41
 """
 from __future__ import annotations
 
@@ -87,14 +103,18 @@ from framability_rate import (RATE_VERSION, spectral_abscissa,             # noq
 from framability_rate_global import (minimize_rate_global, fit_columns,    # noqa: E402
                                      frame_rate_value, bundle_rate_polish,
                                      seed_library, x_from_frame, frame_from_x,
-                                     RATE_GLOBAL_VERSION)
+                                     clock_ladder_frame, RATE_GLOBAL_VERSION)
 from framability_rate_frames import pauli_rate, stabilizer_3_rate         # noqa: E402
 
 #   1.0-complex-panels : first version
 #   1.1-deadlines      : per-point caps enforced inside polishes / Nelder-Mead,
 #                        refine point order rotated per round (rate 1.2 solver)
 #   1.2-recert         : recert stage (frames whose certification failed)
-PIPELINE_VERSION = '1.2-recert'
+#   1.3-real-track     : --frames real (Hermitian track, seeds the complex one),
+#                        --p2_only cuts, projector-ladder seeds, points with
+#                        only inf frames enter d12 / refine, certification
+#                        falls back to the next candidate
+PIPELINE_VERSION = '1.3-real-track'
 DEFAULT_MODELS = ('model4', 'model10', 'model14', 'model15',
                   'dicke_dec_N100', 'dicke_dec_k025_N100')
 D_EXTS = (4, 8, 12)
@@ -111,17 +131,36 @@ def grid(model: str, stride: int):
             np.asarray(spec.p2_vals, float)[::stride])
 
 
-def point_list(models, stride: int) -> list:
-    """Flat list of (model, ix, iy) over every model's coarse grid."""
+def point_list(models, stride: int, p2_only=None) -> list:
+    """Flat list of (model, ix, iy) over every model's coarse grid; with
+    p2_only (values), only the points whose second parameter is one of them."""
     out = []
     for model in models:
         p1, p2 = grid(model, stride)
-        out += [(model, ix, iy) for ix in range(len(p1)) for iy in range(len(p2))]
+        iys = [iy for iy in range(len(p2))
+               if not p2_only or np.any(np.abs(np.asarray(p2_only, float) - p2[iy]) < 1e-9)]
+        out += [(model, ix, iy) for ix in range(len(p1)) for iy in iys]
     return out
 
 
-def model_dir(out_root, model: str, stride: int) -> Path:
-    return Path(out_root) / f'{model}_s{stride}'
+FRAMES = ('complex', 'real')
+
+
+def model_dir(out_root, model: str, stride: int, frames: str = 'complex') -> Path:
+    """Folder of one track: <model>_s<stride> (complex), <model>_s<stride>_real."""
+    if frames not in FRAMES:
+        raise ValueError(f'frames must be one of {FRAMES}, not {frames!r}')
+    return Path(out_root) / (f'{model}_s{stride}' + ('_real' if frames == 'real' else ''))
+
+
+def run_dir(args, model: str) -> Path:
+    """Folder of the track this worker runs."""
+    return model_dir(args.out_root, model, args.stride, args.frames)
+
+
+def track(args) -> str:
+    """Label prefix of this track's own frames."""
+    return 'complex' if args.frames == 'complex' else 'hermitian'
 
 
 def generator(model: str, p1: float, p2: float):
@@ -164,24 +203,33 @@ def best_in(folder: Path, ix: int, iy: int, m: int):
 
 
 def best_complex(args, model: str, ix: int, iy: int, m: int):
-    """Best frame of THIS run at the coarse point (any stage / round)."""
-    return best_in(model_dir(args.out_root, model, args.stride), ix, iy, m)
+    """Best frame of THIS run's track at the coarse point (any stage / round)."""
+    return best_in(run_dir(args, model), ix, iy, m)
 
 
 def best_real(args, model: str, ix: int, iy: int, m: int):
-    """Best Hermitian frame of the earlier run at the same physical point."""
+    """Best Hermitian frame at the same physical point: the earlier full-grid
+    run, and for the complex track also this run's real track."""
     s = args.stride
-    return best_in(old_dirs(model, args.old_root_map)[m], ix * s, iy * s, m)
+    best = best_in(old_dirs(model, args.old_root_map)[m], ix * s, iy * s, m)
+    if args.frames == 'complex':
+        trk = best_in(model_dir(args.out_root, model, s, 'real'), ix, iy, m)
+        if trk[1] is not None and trk[0] < best[0]:
+            best = (trk[0], trk[1], f'track {trk[2]}')
+    return best
 
 
 # ---------------------------------------------------------------------------
 #  Search pieces
 # ---------------------------------------------------------------------------
-def kick(S, sigma: float, rng) -> np.ndarray:
-    """Complex Gaussian kick (real and imaginary parts) of the free columns,
-    projected onto the operator-norm ball."""
+def kick(S, sigma: float, rng, cplx: bool = True) -> np.ndarray:
+    """Gaussian kick of the free columns (complex: real and imaginary parts;
+    cplx=False: real, for the Hermitian track), projected onto the
+    operator-norm ball."""
     shape = (S.shape[0], S.shape[1] - N_FIXED_COLS)
-    z = sigma * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
+    z = sigma * rng.standard_normal(shape)
+    if cplx:
+        z = z + 1j * sigma * rng.standard_normal(shape)
     free = project_frame_columns(S[:, N_FIXED_COLS:] + z)
     return np.hstack([_FIXED_COLS.astype(free.dtype), free])
 
@@ -240,9 +288,12 @@ def nelder_mead(obj, x0, maxfev: int, t_end: float):
 
 
 def multistart(A, m: int, seeds, args, rng, t_end: float):
-    """Seeds -> bundle polishes of the best n_starts (real seeds also from
-    n_kicks complex kicks) -> Nelder-Mead -> certification.  No polish or
-    Nelder-Mead step starts after t_end.  Returns (rate, frame, label, info)."""
+    """Seeds -> bundle polishes of the best n_starts (complex track: real
+    seeds also from n_kicks complex kicks) -> Nelder-Mead -> certification
+    (if the certified value is inf, the next-best candidate is certified
+    instead).  No polish or Nelder-Mead step starts after t_end.
+    Returns (rate, frame, label, info)."""
+    cplx = args.frames == 'complex'
     cands = evaluate_seeds(A, m, seeds)
     if not cands:
         return np.inf, None, 'none', dict(mu_seed=np.inf)
@@ -252,7 +303,7 @@ def multistart(A, m: int, seeds, args, rng, t_end: float):
         starts = []
         for v0, lab, S0 in cands[:args.n_starts]:
             starts.append((lab, S0))
-            if not is_complex_frame(S0):
+            if cplx and not is_complex_frame(S0):
                 starts += [(f'{lab} kick', kick(S0, args.kick0, rng))
                            for _ in range(args.n_kicks)]
         for lab, S1 in starts:
@@ -264,17 +315,54 @@ def multistart(A, m: int, seeds, args, rng, t_end: float):
     info['mu_bundle'] = best_v
     if best_v > TOL and args.nm_maxfev > 0 and time.time() < t_end:
         obj = lambda x: frame_rate_value(frame_from_x(x, m), A)   # noqa: E731
-        v_nm, x_nm = nelder_mead(obj, x_from_frame(best_S, True), args.nm_maxfev, t_end)
+        v_nm, x_nm = nelder_mead(obj, x_from_frame(best_S, cplx), args.nm_maxfev, t_end)
         if np.isfinite(v_nm) and v_nm < best_v - TOL:
             best_v, best_lab, best_S = float(v_nm), f'{best_lab} +nm', frame_from_x(x_nm, m)
     info['mu_nm'] = best_v
     mu = certify(best_S, A)
     info['mu_reference'] = mu
-    return max(mu, best_v) if np.isfinite(mu) else mu, best_S, best_lab, info
+    if not np.isfinite(mu):
+        # e.g. a polish ending on a near-singular frame: fall back to the
+        # best candidate that certifies
+        for v0, lab, S0 in cands:
+            mu0 = certify(S0, A)
+            if np.isfinite(mu0):
+                print(f'    certification inf for [{best_lab}]; using [{lab}] = {mu0:.5f}',
+                      flush=True)
+                return max(mu0, v0), S0, f'{lab} (fallback)', info
+        return mu, best_S, best_lab, info
+    return max(mu, best_v), best_S, best_lab, info
 
 
-def library_seeds(A, m: int) -> list:
-    return [(f'library {k}', S) for k, S in seed_library(m, A).items()]
+# Pauli coefficients (c_I, c_X, c_Y, c_Z) of the projectors onto |0> and |1>
+# (S^- = |0><1| decays |1> -> |0>; in the Heisenberg picture the decay maps
+# P1 -> -gamma_1 P1, a pure decay, while Z leaks into I).
+_P0 = np.array([0.5, 0.0, 0.0, 0.5])
+_P1 = np.array([0.5, 0.0, 0.0, -0.5])
+
+
+def projector_ladder_seeds(m: int) -> list:
+    """Complex seeds for decay along z: the clock ladder about z with its
+    leading clock element Z replaced by P1 (a trim to 4 columns is
+    {I, sigma^+, sigma^-, P1}), and additionally its last clock element
+    replaced by P0."""
+    if m < 5:
+        return []
+    S = clock_ladder_frame(m, 'z')
+    a = S.copy()
+    a[:, 3] = _P1
+    b = a.copy()
+    b[:, -1] = _P0
+    return [('ladder_z_p1', a), ('ladder_z_p0p1', b)]
+
+
+def library_seeds(A, m: int, cplx: bool = True) -> list:
+    """Deterministic seeds of the track: the library (complex track: with
+    the clock ladders, plus the projector ladders)."""
+    out = [(f'library {k}', S) for k, S in seed_library(m, A, complex_frames=cplx).items()]
+    if cplx:
+        out += [(f'library {k}', S) for k, S in projector_ladder_seeds(m)]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -298,10 +386,11 @@ def point_header(model: str, ix: int, iy: int, args) -> dict:
 
 
 def stage_seed(model: str, ix: int, iy: int, args) -> None:
-    out_f = model_dir(args.out_root, model, args.stride) / f'pt_{ix:03d}_{iy:03d}.npz'
+    out_f = run_dir(args, model) / f'pt_{ix:03d}_{iy:03d}.npz'
     if out_f.exists() and not args.force:
         print(f'[skip] {model} {out_f.name}', flush=True)
         return
+    cplx = args.frames == 'complex'
     t_pt = time.perf_counter()
     out = point_header(model, ix, iy, args)
     A = generator(model, out['p1'], out['p2'])
@@ -315,12 +404,12 @@ def stage_seed(model: str, ix: int, iy: int, args) -> None:
     real_seeds = [(f'hermitian d{k} ({real[k][2]})', real[k][1]) for k in D_EXTS
                   if real[k][1] is not None]
 
-    # ---- d_ext = 4: closed form, complex DE -------------------------------
+    # ---- d_ext = 4: closed form, DE (complex or real search space) --------
     t0 = time.perf_counter()
     S4, mu4, info = minimize_rate_global(
         A, 4, seeds=[S for _, S in real_seeds], seed=args.seed + 4,
         de_popsize=args.de_popsize4, de_maxiter=args.de_maxiter4,
-        nm_maxfev=args.nm_maxfev4)
+        nm_maxfev=args.nm_maxfev4, complex_frames=cplx)
     name = str(info['seed_name'])
     lab4 = (real_seeds[int(name[4:])][0] if name.startswith('seed') and name[4:].isdigit()
             else f'library {name}')
@@ -331,7 +420,7 @@ def stage_seed(model: str, ix: int, iy: int, args) -> None:
 
     # ---- d_ext = 8: multistart -------------------------------------------
     t0 = time.perf_counter()
-    seeds = [('complex d4', S4)] + real_seeds + library_seeds(A, 8)
+    seeds = [(f'{track(args)} d4', S4)] + real_seeds + library_seeds(A, 8, cplx)
     mu8, S8, lab8, info = multistart(A, 8, seeds, args, rng,
                                      time.time() + args.max_seconds_seed)
     out.update({'rate_8': mu8, 'S_8': S8, 'label_8': lab8, 'imag_8': imag_fraction(S8),
@@ -344,12 +433,14 @@ def stage_seed(model: str, ix: int, iy: int, args) -> None:
 
 
 def stage_d12(model: str, ix: int, iy: int, args) -> None:
-    folder = model_dir(args.out_root, model, args.stride)
-    out_f = folder / f'pt_{ix:03d}_{iy:03d}_d12.npz'
+    out_f = run_dir(args, model) / f'pt_{ix:03d}_{iy:03d}_d12.npz'
     if out_f.exists() and not args.force:
         print(f'[skip] {model} {out_f.name}', flush=True)
         return
     v8, S8, lab8 = best_complex(args, model, ix, iy, 8)
+    if S8 is None:                     # every d8 frame inf: start from d4
+        v8, S8, lab8 = best_complex(args, model, ix, iy, 4)
+        lab8 = f'd4 {lab8}'
     if S8 is None:
         print(f'[wait] {model} ({ix},{iy}): no d_ext=8 frame yet', flush=True)
         return
@@ -358,10 +449,10 @@ def stage_d12(model: str, ix: int, iy: int, args) -> None:
     A = generator(model, out['p1'], out['p2'])
     rng = np.random.default_rng([args.seed, ix, iy, len(model), 12])
     real = {m: best_real(args, model, ix, iy, m) for m in (8, 12)}
-    seeds = [(f'complex d8 ({lab8})', S8)]
+    seeds = [(f'{track(args)} d8 ({lab8})', S8)]
     seeds += [(f'hermitian d{k} ({real[k][2]})', real[k][1]) for k in (12, 8)
               if real[k][1] is not None]
-    seeds += library_seeds(A, 12)
+    seeds += library_seeds(A, 12, args.frames == 'complex')
     a = argparse.Namespace(**{**vars(args), 'n_starts': args.n_starts12,
                               'n_kicks': args.n_kicks12,
                               'bundle_iters': args.bundle_iters12,
@@ -385,29 +476,41 @@ def neighbours(model: str, ix: int, iy: int, radius: int, stride: int) -> list:
 
 def stage_refine(model: str, ix: int, iy: int, args) -> None:
     m, r = args.d_ext, args.round
-    folder = model_dir(args.out_root, model, args.stride)
-    out_f = folder / f'pt_{ix:03d}_{iy:03d}_refine_d{m}_r{r:02d}.npz'
+    cplx = args.frames == 'complex'
+    out_f = run_dir(args, model) / f'pt_{ix:03d}_{iy:03d}_refine_d{m}_r{r:02d}.npz'
     if out_f.exists():
         return
     own_v, own_S, own_lab = best_complex(args, model, ix, iy, m)
-    if own_S is None or own_v <= RATE_TOL:
-        return                                   # not seeded yet / already rate 0
+    if own_v <= RATE_TOL:
+        return                                   # already rate 0
+    lower = {k: best_complex(args, model, ix, iy, k) for k in D_EXTS if k < m}
+    if own_S is None and all(v[1] is None for v in lower.values()):
+        return                                   # not seeded yet
+    # own_S None (every stored d_ext = m frame inf): own_v = inf, and the
+    # point starts from its neighbours' frames and its padded smaller frames
     t0 = time.perf_counter()
     t_end = time.time() + args.max_seconds
     hdr = point_header(model, ix, iy, args)
     A = generator(model, hdr['p1'], hdr['p2'])
     rng = np.random.default_rng([args.seed, ix, iy, len(model), m, r])
-    seeds = [(own_lab, own_S)]
+    seeds = [(own_lab, own_S)] if own_S is not None else []
     for jx, jy in neighbours(model, ix, iy, args.radius, args.stride):
         _, Sn, labn = best_complex(args, model, jx, jy, m)
         if Sn is not None:
             seeds.append((f'nb ({jx},{jy}) {labn}', Sn))
-    for k in D_EXTS:
-        if k < m:
-            _, Sk, labk = best_complex(args, model, ix, iy, k)
-            if Sk is not None:
-                seeds.append((f'own d{k} padded', Sk))
+    for k, (_, Sk, labk) in lower.items():
+        if Sk is not None:
+            seeds.append((f'own d{k} padded', Sk))
+    if cplx:                     # the real track's frames (a real frame is complex)
+        for k in D_EXTS:
+            if k <= m:
+                _, Sk, labk = best_in(model_dir(args.out_root, model, args.stride, 'real'),
+                                      ix, iy, k)
+                if Sk is not None:
+                    seeds.append((f'hermitian track d{k} ({labk})', Sk))
     cands = evaluate_seeds(A, m, seeds)
+    if not cands and own_S is None:
+        return
     best_v, best_lab, best_S = cands[0] if cands else (own_v, own_lab, own_S)
     mode = 'transfer' if best_v < own_v - TOL else 'own'
     hop = 0
@@ -415,7 +518,7 @@ def stage_refine(model: str, ix: int, iy: int, args) -> None:
         if time.time() > t_end or best_v <= TOL:
             break
         sigma = args.scales[(hop - 1) % len(args.scales)]
-        vb, Sb = bundle_rate_polish(kick(best_S, sigma, rng), A, n_iter=args.polish_iters,
+        vb, Sb = bundle_rate_polish(kick(best_S, sigma, rng, cplx), A, n_iter=args.polish_iters,
                                     deadline=t_end)
         if np.isfinite(vb) and vb < best_v - TOL:
             best_v, best_S = float(vb), Sb
@@ -439,7 +542,7 @@ def stage_recert(model: str, ix: int, iy: int, args) -> None:
     file per frame, pt_<ix>_<iy>_recert_d<m>_<source>.npz, written only if the
     new certified rate is finite; best_in reads it like any other file, so
     the point re-enters d12 seeding, refine rounds and the panels."""
-    folder = model_dir(args.out_root, model, args.stride)
+    folder = run_dir(args, model)
     todo = []
     for f in point_files(folder, ix, iy):
         if '_recert_' in f.name:
@@ -488,6 +591,10 @@ def main() -> None:
     p.add_argument('--stride', type=int, default=2,
                    help='grid stride (2 = twice the step of the model grid)')
     p.add_argument('--out_root', default='results_rate_complex')
+    p.add_argument('--frames', choices=FRAMES, default='complex',
+                   help="track: 'complex' (non-Hermitian frames) or 'real' (Hermitian)")
+    p.add_argument('--p2_only', type=float, nargs='*', default=[],
+                   help='only the points with these second-parameter values (a cut)')
     p.add_argument('--old_roots', nargs='*', default=[],
                    help='model:root overrides of the earlier Hermitian runs')
     p.add_argument('--task_id', type=int, default=0)
@@ -532,7 +639,7 @@ def main() -> None:
         mdl, ix, iy = args.point.split(':')
         run(mdl, int(ix), int(iy), args)
         return
-    pts = point_list(args.models, args.stride)
+    pts = point_list(args.models, args.stride, args.p2_only)
     if not (0 <= args.task_id < max(args.n_chunks, 1)):
         sys.exit(f'task_id must be in [0, {args.n_chunks})')
     mine = pts[args.task_id::max(args.n_chunks, 1)]
@@ -541,10 +648,12 @@ def main() -> None:
         # the same points off in every round
         k = (args.round - 1) % len(mine)
         mine = mine[k:] + mine[:k]
-    print(f'[rate complex {args.stage}' + (f' d{args.d_ext} r{args.round}'
-                                           if args.stage == 'refine' else '')
+    print(f'[rate {args.frames} {args.stage}' + (f' d{args.d_ext} r{args.round}'
+                                                 if args.stage == 'refine' else '')
           + f'] chunk {args.task_id}/{args.n_chunks}: {len(mine)} of {len(pts)} points '
-          f'({", ".join(args.models)}; stride {args.stride})', flush=True)
+          f'({", ".join(args.models)}; stride {args.stride}'
+          + (f'; {MODELS[args.models[0]].p2_name} in {args.p2_only}' if args.p2_only else '')
+          + ')', flush=True)
     for i, (mdl, ix, iy) in enumerate(mine, 1):
         t_pt = time.perf_counter()
         try:

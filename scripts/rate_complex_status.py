@@ -18,6 +18,10 @@ Usage (login node, repo root or anywhere):
     # a run under another job-name prefix (submit_rate_complex.sh JP=...):
     .venv/bin/python scripts/rate_complex_status.py --jp rc3x --models model3x \\
         --log logs/submit_rate_complex_model3x.log
+    # model14x (scripts/submit_model14x_rate.sh; job prefix m14x + r / c):
+    .venv/bin/python scripts/rate_complex_status.py --jp m14xr --frames real \\
+        --models model14x --driver submit_model14x_rate.sh --tag '[model14x' \\
+        --log logs/submit_model14x_cut.log
 """
 from __future__ import annotations
 
@@ -142,31 +146,33 @@ def queue(user: str) -> list:
     return rows
 
 
-def driver(user: str, log: Path) -> None:
-    pids = sh(['pgrep', '-u', user, '-f', 'submit_rate_complex.sh']).split()
+def driver(user: str, log: Path, script: str = 'submit_rate_complex.sh',
+           tag: str = '[rate complex]') -> None:
+    pids = sh(['pgrep', '-u', user, '-f', script]).split()
     print('\n== 2. driver')
-    print('  submit_rate_complex.sh: '
+    print(f'  {script}: '
           + (f'running (pid {", ".join(pids)})' if pids else 'NOT running'))
     if not log.exists():
         print(f'  {log}: not found')
         return
     lines = [ln.rstrip() for ln in log.read_text(errors='replace').splitlines()
-             if ln.startswith('[rate complex]')]
+             if ln.startswith(tag)]
     stamp = time.strftime('%Y-%m-%d %H:%M', time.localtime(log.stat().st_mtime))
     print(f'  {log} (last written {stamp}):')
     for ln in lines[-6:]:
         print('    ' + ln)
 
 
-def disk(models, stride: int, out_root: Path) -> None:
+def disk(models, stride: int, out_root: Path, frames: str = 'complex') -> None:
     from trotter_lindbladian_scan import MODELS
-    print(f'\n== 3. on disk ({out_root}, stride {stride})')
+    sfx = '_real' if frames == 'real' else ''
+    print(f'\n== 3. on disk ({out_root}, stride {stride}, {frames} track)')
     print(f'  {"model":22s} {"seed":>9s} {"d12":>9s}   refine (files, last round)')
     tot_s = tot_12 = tot_n = 0
     for model in models:
         spec = MODELS[model]
         n = len(list(spec.p1_vals)[::stride]) * len(list(spec.p2_vals)[::stride])
-        folder = out_root / f'{model}_s{stride}'
+        folder = out_root / f'{model}_s{stride}{sfx}'
         names = [f.name for f in folder.iterdir()] if folder.is_dir() else []
         ns = sum(bool(BASE.match(x)) for x in names)
         n12 = sum(bool(D12.match(x)) for x in names)
@@ -305,14 +311,20 @@ def main() -> None:
     p.add_argument('--log', default='logs/submit_rate_complex.log')
     p.add_argument('--jp', default='rc',
                    help='job-name prefix of the run (submit_rate_complex.sh JP)')
+    p.add_argument('--frames', choices=('complex', 'real'), default='complex',
+                   help='track whose folder section 3 counts')
+    p.add_argument('--driver', default='submit_rate_complex.sh',
+                   help='driver script whose process section 2 looks for')
+    p.add_argument('--tag', default='[rate complex]',
+                   help='prefix of the driver log lines section 2 shows')
     args = p.parse_args()
     global JP, LOG
     JP = args.jp + '_'
     LOG = re.compile(rf'^ratecplx_({re.escape(JP)}[a-z0-9]+)_(\d+)_(\d+)\.out$')
     user = getpass.getuser()
     rows = queue(user)
-    driver(user, ROOT / args.log)
-    disk(args.models, args.stride, ROOT / args.out_root)
+    driver(user, ROOT / args.log, args.driver, args.tag)
+    disk(args.models, args.stride, ROOT / args.out_root, args.frames)
     stage(rows, ROOT / 'logs')
 
 

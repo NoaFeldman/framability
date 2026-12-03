@@ -92,7 +92,13 @@ from two_qubit_lindbladian import qubit_d
 #   1.3-robust-lp         : HiGHS retry ladder, a failed later round keeps the
 #                           last good solve, the reference falls back to the
 #                           per-column kernel (spurious inf certifications)
-RATE_VERSION = '1.3-robust-lp'
+#   1.4-interior-columns  : a column strictly inside conv{+-other columns} has
+#                           an unbounded column LP (mu_j = -inf, never the
+#                           max); the per-column solvers reported the whole
+#                           frame as +inf, now that column gets -inf
+#                           (interior_column).  Values change only where they
+#                           were +inf.
+RATE_VERSION = '1.4-interior-columns'
 
 _N_S = qubit_d ** 2          # 4 rows of S
 
@@ -170,6 +176,32 @@ def spectral_abscissa(A) -> float:
 def framability_bound(mu: float, dt: float) -> float:
     """Upper bound exp(dt * mu) on the finite-dt framability of the same frame."""
     return float(np.exp(dt * mu))
+
+
+def interior_column(D, j, tol: float = 1e-9) -> bool:
+    """True iff column j of D lies strictly inside conv{+-d_k : k != j}, i.e.
+    d_j = sum_{k != j} c_k d_k with sum |c_k| < 1.  Exactly then column j's
+    rate LP is unbounded below (mu_j = -inf): it can never be the maximum,
+    and dropping it leaves the polytope, and hence mu*(D), unchanged.
+
+    Complex D: c is searched with |Re c_k| + |Im c_k| (>= |c_k|) as the cost,
+    a sufficient test (True is always right; a complex column that is
+    interior only in the modulus sense may be missed)."""
+    D = np.asarray(D)
+    m = D.shape[1]
+    others = np.delete(np.arange(m), j)
+    if is_complex_frame(D):
+        B = D[:, others].astype(complex)
+        cols = np.hstack([B, -B, 1j * B, -1j * B])
+        A_eq = np.vstack([cols.real, cols.imag])
+        b_eq = np.concatenate([D[:, j].real, D[:, j].imag])
+    else:
+        B = np.real(D[:, others]).astype(float)
+        A_eq = np.hstack([B, -B])
+        b_eq = np.real(D[:, j]).astype(float)
+    r = linprog(np.ones(A_eq.shape[1]), A_eq=A_eq, b_eq=b_eq,
+                bounds=(0.0, None), method='highs')
+    return bool(r.status == 0 and r.fun < 1.0 - tol)
 
 
 # ---------------------------------------------------------------------------
@@ -302,8 +334,11 @@ def generator_log_norm_reference(D, A, *, return_cols=False, target=None):
         A_eq = np.hstack([D[:, [j]], DP, -DP])
         c = np.ones(1 + 2 * m)
         bounds = [(None, None)] + [(0.0, None)] * (2 * m)
-        r = linprog(c, A_eq=A_eq, b_eq=Y[:, j], bounds=bounds, method='highs')
-        if r.status != 0:
+        r = _highs(c, A_eq=A_eq, b_eq=Y[:, j], bounds=bounds, opts={})
+        if r is None or r.status != 0:
+            if interior_column(D, j):
+                cols[j] = -np.inf          # unbounded below: never the max
+                continue
             return (np.inf, None) if return_cols else np.inf
         cols[j] = float(r.fun)
     val = float(np.max(cols))
@@ -524,7 +559,7 @@ class _ColumnGen:
         self.G = np.column_stack([Dr2[:, self.j], Di2[:, self.j]])
         self.opts, self.tol = opts, tol
         self.rounds = 0
-        self.converged = self.stalled = self.failed = False
+        self.converged = self.stalled = self.failed = self.interior = False
         self.cost = np.inf
         self.h = None
         self.w = None
@@ -547,6 +582,17 @@ class _ColumnGen:
                      bounds=bounds, opts=self.opts)
         self.rounds += 1
         if res is None or res.status != 0:
+            n = self.Dr2.shape[0] // 2
+            D = self.Dr2[:n] + 1j * self.Dr2[n:]
+            if interior_column(D, self.j):
+                # column strictly inside the hull of the others: unbounded
+                # below (mu_j = -inf), never the maximum.  h is a feasible
+                # (not cost-optimal) solution of D h = y.
+                y = self.y2[:n] + 1j * self.y2[n:]
+                self.h = np.linalg.lstsq(D, y, rcond=None)[0]
+                self.cost = -np.inf
+                self.interior = self.converged = True
+                return
             if self.h is None:
                 self.failed = True              # no feasible solve at all
             else:

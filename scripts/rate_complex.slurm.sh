@@ -10,11 +10,16 @@
 #    STAGE=d12                     complex d_ext 12 (needs the seed stage)
 #    STAGE=refine D_EXT=m ROUND=r  one neighbour-transfer + basin-hopping round
 #
+#    FRAMES=complex (default) | real   track: non-Hermitian or Hermitian frames
+#                                      (real: folder <model>_s<STRIDE>_real)
+#    P2_ONLY="v ..."                   only the points with these values of the
+#                                      model's second parameter (a cut)
+#
 #  Driven by scripts/submit_rate_complex.sh (sets --job-name / --time per
 #  stage); by hand, e.g.
 #      STAGE=seed sbatch scripts/rate_complex.slurm.sh
 #
-#  Output: $OUT_ROOT/<model>_s<STRIDE>/pt_<ix>_<iy>[_d12 | _refine_d<m>_r<NN>].npz
+#  Output: $OUT_ROOT/<model>_s<STRIDE>[_real]/pt_<ix>_<iy>[_d12 | _refine_d<m>_r<NN>].npz
 #  Finished points are skipped, so resubmitting a stage fills holes.
 # ============================================================
 
@@ -31,6 +36,8 @@ STAGE=${STAGE:?set STAGE (seed | recert | d12 | refine)}
 MODELS=${MODELS:-"model4 model10 model14 model15 dicke_dec_N100 dicke_dec_k025_N100"}
 STRIDE=${STRIDE:-2}
 OUT_ROOT=${OUT_ROOT:-results_rate_complex}
+FRAMES=${FRAMES:-complex}             # complex | real
+P2_ONLY=${P2_ONLY:-}                  # cut: values of the second parameter (empty = all)
 OLD_ROOTS=${OLD_ROOTS:-}              # model:root overrides of the earlier Hermitian runs
 N_CHUNKS=${N_CHUNKS:-200}             # must match the --array size
 ROUND=${ROUND:-1}
@@ -64,13 +71,15 @@ cd "${SLURM_SUBMIT_DIR}"
 export MPLCONFIGDIR="/tmp/matplotlib-${SLURM_JOB_ID}"
 TASK="$SLURM_ARRAY_TASK_ID"
 
-echo "[rate complex] stage ${STAGE} d_ext ${D_EXT} round ${ROUND}, chunk ${TASK}/${N_CHUNKS}: starting"
+echo "[rate ${FRAMES}] stage ${STAGE} d_ext ${D_EXT} round ${ROUND}, chunk ${TASK}/${N_CHUNKS}: starting"
 
 python scripts/rate_complex_worker.py \
     --stage            "$STAGE" \
     --models           $MODELS \
     --stride           "$STRIDE" \
     --out_root         "$OUT_ROOT" \
+    --frames           "$FRAMES" \
+    --p2_only          $P2_ONLY \
     --old_roots        $OLD_ROOTS \
     --task_id          "$TASK" \
     --n_chunks         "$N_CHUNKS" \
@@ -97,4 +106,4 @@ python scripts/rate_complex_worker.py \
     --polish_iters     "$POLISH_ITERS" \
     --max_seconds      "$MAX_SECONDS"
 
-echo "[rate complex] stage ${STAGE} d_ext ${D_EXT} round ${ROUND}, chunk ${TASK}: done"
+echo "[rate ${FRAMES}] stage ${STAGE} d_ext ${D_EXT} round ${ROUND}, chunk ${TASK}: done"

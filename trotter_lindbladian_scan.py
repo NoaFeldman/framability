@@ -1232,6 +1232,15 @@ MODELS: dict[str, ModelSpec] = {
 # valid model3x files under the same names (scripts/rate_seeded_import.py).
 MODELS['model3x'] = replace(MODELS['model3'], name='model3x',
                             p1_vals=_arange(0, 16, 0.2))
+# model14x (added 2026-12-03, no version bump: model14 is unchanged): model14
+# with gamma_1 extended to 16 (81 x 14), to look for a zero-rate line at
+# h > 0.  The Pauli frame has none there (its Z(x)Z column costs 2h at every
+# gamma_1, because the S^- decay of Z is cancelled by its leak into I).  Its
+# first 16 gamma_1 values are model14's, so model14's per-point files of the
+# complex-rate pipeline (any stride) are valid model14x files under the same
+# names (scripts/submit_model14x_rate.sh copies them).
+MODELS['model14x'] = replace(MODELS['model14'], name='model14x',
+                             p1_vals=_arange(0, 16, 0.2))
 
 
 # ---------------------------------------------------------------------------
