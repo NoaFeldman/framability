@@ -1243,6 +1243,55 @@ MODELS['model14x'] = replace(MODELS['model14'], name='model14x',
                              p1_vals=_arange(0, 16, 0.2))
 
 
+# model17 (added 2026-12-04, no version bump: no existing model changes): the
+# dissipative Ising model of Overbeck, Maghrebi, Gorshkov & Weimer,
+# "Multicritical behavior in dissipative Ising models", arXiv:1606.08863 (Eqs. 1-2):
+#     H = Delta sum_i sigma_z^i - J sum_<ij> sigma_x^i sigma_x^j,   jumps sqrt(gamma) sigma_-^i
+# (decay toward sigma_z = -1, the ground state of the field; global Z2:
+# sigma_x -> -sigma_x).  In repo conventions S^- = |0><1| decays toward Z = +1,
+# so the paper's operators map as sigma_x -> X, sigma_y -> -Y, sigma_z -> -Z (a
+# pi rotation about x, an automorphism): H = -Delta sum Z - J sum XX, jump S^-.
+# SCALED AXES: on a lattice of coordination z the bond generator holds J XX,
+# Delta/z of the field and gamma/z of the decay on each site, so it depends
+# only on (gamma/zJ, Delta/zJ) -- the paper's own axes -- for EVERY lattice.
+# build(g, d) takes g = gamma/(zJ), d = Delta/(zJ) and returns the terms of a
+# z = 2 chain (dim = 1) with Delta = 2d, gamma = 2g, J = 1, whose bond
+# generator is that of any z.  (The Trotter-lattice paths of this module would
+# simulate that 1D chain; only the bond generator is meant to be used.)
+# Mean field (product states; the paper's variational u2 = 0 line as z -> oo):
+# FM for g^2 < 16 d (1 - d); variational tricritical point (d, g) = (0.22,
+# 1.66) at infinite dimension, one-loop RG in d = 3: (0.023, 0.35).
+# Grid: g in [0, 8] step 0.2 (41) x d in [0, 1.2] step 0.05 (25): 1025 points.
+MODEL17_J = 1.0
+MODEL17_Z = 2                          # the chain used to carry the bond generator
+MODEL17_TC_INF = (0.22, 1.66)          # (Delta/zJ, gamma/zJ), variational, d = oo
+MODEL17_TC_3D = (0.023, 0.35)          # one-loop RG, d = 3
+
+
+def _build_model17(g: float, d: float):
+    """build(gamma/zJ, Delta/zJ) of the arXiv:1606.08863 dissipative Ising model."""
+    H1 = -(MODEL17_Z * d) * _SZ                              # -Delta Z
+    H2 = -MODEL17_J * np.kron(_SX, _SX)                      # -J XX
+    jumps1 = [np.sqrt(MODEL17_Z * g) * S_MINUS]              # sqrt(gamma) |0><1|
+    return H1, H2, jumps1, []
+
+
+def model17_mean_field_g(d) -> np.ndarray:
+    """Mean-field FM/PM boundary g = gamma/zJ = 4 sqrt(d (1 - d)) (nan outside 0 < d < 1)."""
+    d = np.asarray(d, float)
+    with np.errstate(invalid='ignore'):
+        return np.where((d >= 0) & (d <= 1), 4.0 * np.sqrt(d * (1.0 - d)), np.nan)
+
+
+MODELS['model17'] = ModelSpec(
+    name='model17',
+    title=(r'$H=\Delta\sum\sigma_z-J\sum\sigma_x\sigma_x$, jump $\sqrt{\gamma}\,\sigma_-$  '
+           r'(arXiv:1606.08863; axes $\gamma/zJ$, $\Delta/zJ$, any lattice)'),
+    p1_name='g', p1_label=r'$\gamma/zJ$', p1_vals=_arange(0, 8, 0.2),
+    p2_name='d', p2_label=r'$\Delta/zJ$', p2_vals=_arange(0, 1.2, 0.05),
+    build=_build_model17, dim=MODEL17_Z // 2, lpdo_init='zero')
+
+
 # ---------------------------------------------------------------------------
 #  Stored quantities and figure layout (shared by collect / refine_collect)
 # ---------------------------------------------------------------------------
