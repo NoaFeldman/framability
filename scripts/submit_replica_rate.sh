@@ -1,8 +1,10 @@
 #!/bin/bash
 # ============================================================
 #  Submit the two-replica noise-average rate run: one worker array
-#  (scripts/replica_rate.slurm.sh) and its collect / figure job chained with
-#  --dependency=afterok:<array id>.
+#  (scripts/replica_rate.slurm.sh), then the cross-evaluation rounds and the
+#  collect / figure job (scripts/submit_replica_xeval.sh), every job chained
+#  to the one before with --dependency=afterok.  XEVAL_ROUNDS (default 2)
+#  sets the number of rounds; XEVAL_ROUNDS=0 goes straight to the collect.
 #
 #  Default plan: model10 (H = -J ZZ - h X with white noise on both terms),
 #  chain (dim 1) and square lattice (dim 2); per dim the 11 x 11 preview of
@@ -53,7 +55,7 @@ if (( tasks > n )); then tasks=$n; fi
 tag="${JOB_PREFIX:-}rep_${MODEL#model}"
 # the same run (same job name -> same output folder) must not be queued twice
 if command -v squeue >/dev/null 2>&1 && \
-   squeue -u "$USER" -h -o '%j' | grep -Eqx "${tag}(_collect)?"; then
+   squeue -u "$USER" -h -o '%j' | grep -Eqx "${tag}(_x[0-9]+|_collect)?"; then
     echo "$tag is already queued or running: nothing submitted (scancel it first)" >&2
     exit 1
 fi
@@ -63,8 +65,6 @@ jid=$(N_CHUNKS="$tasks" sbatch --parsable --array="0-$((tasks - 1))" \
 jid="${jid%%;*}"                      # --parsable may print "<id>;<cluster>"
 echo "[$MODEL replica] dims '$DIMS', stride $STRIDE: worker array $jid" \
      "(0-$((tasks - 1)), $n points, ~$(( (n + tasks - 1) / tasks )) per task)"
-cid=$(sbatch --parsable --dependency=afterok:"$jid" \
-          --job-name="${tag}_collect" scripts/replica_rate_collect.slurm.sh)
-echo "[$MODEL replica] collect job ${cid%%;*} queued with --dependency=afterok:$jid"
-echo "results: $OUT_DIR/${MODEL}_dim*_replica.npz, *_replica_grid.png," \
-     "*_replica_lines.png; checks in logs/replica_collect_${tag}_collect_${cid%%;*}.out"
+# cross-evaluation rounds (XEVAL_ROUNDS, default 2; 0 = none) and the collect
+# job, chained after the workers
+AFTER="$jid" bash scripts/submit_replica_xeval.sh

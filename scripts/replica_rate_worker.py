@@ -33,7 +33,9 @@ Per point the worker stores
                    mean_stab3 (--stab3), stored_mean_<k> (best stored rate of
                    the existing panels at that grid point, when on disk),
                    mean_marginal_16 (the mean in the marginal frame of
-                   S_replica_16: <= rate_replica_16 when chk_lemma = 0)
+                   S_replica_16: <= rate_replica_16 when chk_lemma = 0),
+                   marginal_status_16 ('ok' or why there is no value),
+                   marginal_cols_16 (extreme columns of the marginal frame)
     one realisation, lower bound   real_pauli, real_w4, real_d4 (no jumps);
                    two copies cost 2 x these
     checks         chk_independent, chk_embedding, chk_trace, chk_lemma
@@ -180,7 +182,10 @@ def compute_point(model: str, pt: dict, args) -> dict:
         out[f'S_replica_{e["m"]}'] = e['S']
         out[f'mu_padded_{e["m"]}'] = e['padded']
     if not args.no_marginal:
-        out[f'mean_marginal_{NQ}'] = marginal_mean_rate(S, prob)
+        mm, status, ncol = marginal_mean_rate(S, prob, return_status=True)
+        out[f'mean_marginal_{NQ}'] = mm
+        out[f'marginal_status_{NQ}'] = str(status)
+        out[f'marginal_cols_{NQ}'] = int(ncol)
     out['t_replica'] = info['time']
     return out
 

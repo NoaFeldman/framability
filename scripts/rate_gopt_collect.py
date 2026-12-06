@@ -11,8 +11,9 @@ Always writes, for the model,
 
 With --replot it then redraws the model's standard figure with the new
 values folded in:
-    model4 : scripts/model4_rate_panels_collect.py  (its loader takes the min
-             over base, refine rounds and gopt files) -> model4_rate_panels.png
+    model4 / model8 / model11-13 (RATE_PANEL_MODELS) :
+             scripts/model4_rate_panels_collect.py  (its loader takes the min
+             over base, refine rounds and gopt files) -> <model>_rate_panels.png
     others : scripts/trotter_dtbase_line_extrap.py --from_npz --rate_dir ...
              -> results_dtbase_line/<model>_dtbase_extrap.png with the three
              exp(mu*) panels appended; --from_npz reuses the cached
@@ -37,6 +38,10 @@ from trotter_lindbladian_scan import MODELS                              # noqa:
 from rate_gopt_worker import D_EXTS_DEFAULT, SUFFIX, grid_vals           # noqa: E402
 
 CONTOUR_TOL = 1e-6
+
+# Models whose standard figure is scripts/model4_rate_panels_collect.py
+# (model11-13: XXZ chain + Z dephasing + S^- decay).
+RATE_PANEL_MODELS = ('model4', 'model8', 'model11', 'model12', 'model13')
 
 
 def load_gopt_grids(model: str, in_dir: Path, stride: int = 1,
@@ -100,8 +105,13 @@ def _panel(fig, ax, spec, xv, yv, Z, title, *, floor=0.0, cmap='viridis',
     if symmetric:
         a = max(abs(lo), abs(hi), 1e-12)
         lo, hi = -a, a
-    if hi <= lo:
-        hi = lo + 1e-12
+    if hi - lo <= 1e-9 * max(1.0, abs(lo), abs(hi)):
+        # constant panel: rounding noise (1e-15) must not set the colour scale
+        mid = 0.5 * (lo + hi)
+        pad = 0.05 * max(abs(mid), 1.0)
+        Zt = np.where(fin, mid, np.nan)
+        lo, hi = mid - pad, mid + pad
+        ax.set_title(f'{title}\n(constant: {mid:.6g})', fontsize=10)
     pcm = ax.pcolormesh(_edges(xv), _edges(yv), Zt, cmap=cmap, vmin=lo, vmax=hi,
                         shading='flat')
     if floor is not None:
@@ -142,7 +152,7 @@ def plot(model: str, g: dict, png: Path) -> None:
 
 def replot_standard(model: str, in_dir: Path, py: str) -> None:
     root = Path(__file__).resolve().parent.parent
-    if model == 'model4':
+    if model in RATE_PANEL_MODELS:
         cmd = [py, str(root / 'scripts' / 'model4_rate_panels_collect.py'),
                '--model', model, '--in_dir', str(in_dir), '--out_dir', str(in_dir)]
     else:

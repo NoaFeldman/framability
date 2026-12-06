@@ -97,6 +97,7 @@ from __future__ import annotations
 import time
 
 import numpy as np
+from scipy.optimize import linprog
 
 from dissipative_PT import _build_lindbladian, _site_op, _I2
 from trotter_lindbladian_scan import (SignedJump, build_bond_lindbladian,
@@ -375,19 +376,113 @@ def marginal_frame(S, tol: float = 1e-9) -> np.ndarray:
     return S1[:, keep].copy()
 
 
-def marginal_mean_rate(S, prob: ReplicaProblem) -> float:
-    """Rate of the mean in the marginal frame of S (per-column LPs).  When
-    prob.lemma_residual = 0 it is <= the two-replica rate of S; nan if the
-    marginal frame does not span or the LP fails."""
-    S1 = marginal_frame(S)
-    if S1.shape[1] < 4 or np.linalg.matrix_rank(S1) < 4:
-        return float('nan')
+def extreme_columns(S1, tol: float = 1e-9) -> np.ndarray:
+    """Columns of a real frame that are not in conv{+- the other columns}.
+
+    A dense two-replica frame has up to 16 distinct marginal columns, most of
+    them tiny or inside the body; their product frame (256 columns) is what
+    the per-column LP of the lemma check failed on.  Removing a column that
+    lies in the hull of the remaining ones leaves the body, and with it the
+    body of the product frame and the rate, unchanged, so the columns are
+    tested one at a time (smallest first) against the columns still kept.
+    The first column (the identity) always stays."""
+    S1 = np.asarray(S1, float)
+    keep = list(range(S1.shape[1]))
+    order = sorted(range(1, S1.shape[1]), key=lambda k: np.linalg.norm(S1[:, k]))
+    for j in order:
+        others = [k for k in keep if k != j]
+        if len(others) < 1:
+            break
+        B = S1[:, others]
+        try:
+            r = linprog(np.ones(2 * B.shape[1]), A_eq=np.hstack([B, -B]),
+                        b_eq=S1[:, j], bounds=(0.0, None), method='highs')
+        except Exception:                                   # noqa: BLE001
+            continue
+        if r.status == 0 and r.fun <= 1.0 + tol:
+            keep.remove(j)
+    return S1[:, keep].copy()
+
+
+def _column_rate_direct(D, y, j: int) -> float:
+    """Independent per-column LP (plain scipy linprog) for the columns that
+    frame_rate_columns left without a solution: min h_j + sum_{k != j} |h_k|
+    with D h = y.  -inf when unbounded (interior column), +inf on failure."""
+    d = D.shape[1]
+    c = np.ones(2 * d)
+    c[d + j] = -1.0
+    A_eq = np.hstack([D, -D])
+    for method in ('highs', 'highs-ds', 'highs-ipm'):
+        try:
+            r = linprog(c, A_eq=A_eq, b_eq=y, bounds=(0.0, None), method=method)
+        except Exception:                                   # noqa: BLE001
+            continue
+        if r.status == 0:
+            return float(r.fun)
+        if r.status == 3:
+            return float('-inf')
+    return float('inf')
+
+
+def marginal_mean_rate(S, prob: ReplicaProblem, *, return_status: bool = False):
+    """Rate of the mean in the marginal frame of S (per-column LPs on the
+    product of its extreme columns).  When prob.lemma_residual = 0 it is <=
+    the two-replica rate of S.  nan when no value was obtained; with
+    return_status=True returns (value, status, number of marginal columns),
+    status 'ok' or the reason ('rank ...', 'error ...', 'lp ...')."""
+    nan = float('nan')
+
+    def done(value, status, k):
+        return (value, status, k) if return_status else value
+
     try:
-        cols = frame_rate_columns(np.kron(S1, S1), prob.A_mean)
-    except Exception:                                       # noqa: BLE001
-        return float('nan')
+        S1 = extreme_columns(marginal_frame(S))
+    except Exception as e:                                  # noqa: BLE001
+        return done(nan, f'error in the marginal frame: {type(e).__name__}: {e}'[:160], 0)
+    k = int(S1.shape[1])
+    if k < 4 or np.linalg.matrix_rank(S1) < 4:
+        return done(nan, f'rank: {k} marginal columns do not span', k)
+    D = np.kron(S1, S1)
+    try:
+        cols = np.asarray(frame_rate_columns(D, prob.A_mean), float)
+    except Exception as e:                                  # noqa: BLE001
+        return done(nan, f'error in the LP: {type(e).__name__}: {e}'[:160], k)
+    bad = np.flatnonzero(np.isposinf(cols) | np.isnan(cols))
+    if bad.size:
+        Y = prob.A_mean @ D
+        for j in bad:
+            cols[j] = _column_rate_direct(D, Y[:, j], int(j))
     v = float(np.max(cols))
-    return v if np.isfinite(v) else float('nan')
+    if not np.isfinite(v):
+        n_bad = int((np.isposinf(cols) | np.isnan(cols)).sum())
+        return done(nan, f'lp: {n_bad} of {cols.size} columns without a solution '
+                         f'(max {v})', k)
+    status = 'ok' if not bad.size else f'ok ({bad.size} columns by the direct LP)'
+    return done(v, status, k)
+
+
+def polish_frame(S, prob: ReplicaProblem, *, smooth_iters: int = 300,
+                 bundle_iters: int = 40, verbose: bool = False):
+    """Smoothed L-BFGS, then the exact bundle step, from one 16-column frame
+    (stage 4 of minimize_replica_rate, for one start).  Returns
+    (value, frame, tag) with tag '', '+smooth' or '+smooth+bundle' saying
+    which step lowered the rate; (inf, S, '') for a frame without a rate."""
+    S = np.asarray(S, float)
+    v0, _ = evaluate(S, prob)
+    if not np.isfinite(v0):
+        return float('inf'), S, ''
+    vs, Ss = float(v0), S
+    if smooth_iters > 0:
+        vs, Ss, _ = smooth_polish(S, prob, None, maxiter=smooth_iters,
+                                  verbose=verbose)
+    vb, Sb = vs, Ss
+    if bundle_iters > 0 and vs > _TOL:
+        vb, Sb, _ = bundle_polish(Ss, prob, None, n_iter=bundle_iters,
+                                  verbose=verbose)
+    tag = ''
+    if vb < v0:
+        tag = '+smooth' + ('+bundle' if vb < vs else '')
+    return float(vb), np.asarray(Sb, float), tag
 
 
 # ---------------------------------------------------------------------------
@@ -588,6 +683,17 @@ def _self_test() -> bool:
             check('mean in the marginal frame <= two-replica rate',
                   np.isfinite(marg) and marg <= vw + 1e-6,
                   f'({marg:.6f} <= {vw:.6f})')
+            # the same check for a dense frame (what a polished frame looks
+            # like): its marginal has up to 16 columns before the pruning
+            Sk = kicked_frames(Sw, 1, 0.05, np.random.default_rng(3))[0]
+            vk, _ = evaluate(Sk, prob)
+            mk, status, ncol = marginal_mean_rate(Sk, prob, return_status=True)
+            check('dense frame: marginal check returns a value',
+                  status.startswith('ok') and np.isfinite(mk),
+                  f'({status}; {ncol} extreme marginal columns)')
+            check('dense frame: mean in the marginal frame <= two-replica rate',
+                  np.isfinite(mk) and np.isfinite(vk) and mk <= vk + 1e-6,
+                  f'({mk:.6f} <= {vk:.6f})')
     print('strong field noise (not a pass/fail check): exact weights on the '
           'Pauli basis and on the eigenbasis of X^(1) + X^(2), chain',
           flush=True)

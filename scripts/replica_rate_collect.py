@@ -19,8 +19,9 @@ Writes, per dim,
             every line on log-log axes: two-replica rates, the level
             2 x (noise-free rate), a 1/x guide
 and prints the checks: generator residuals, plain rate = 2 x noise-free Pauli
-rate, mean in the marginal frame <= two-replica rate, the power law on the
-lines.
+rate, mean in the marginal frame <= two-replica rate (with the status text of
+the points that have no value), what the cross-evaluation stage
+(scripts/replica_rate_xeval.py) changed, the power law on the lines.
 
 All rates are per bond.  Derived keys:
     mu_w_eig         min(mu_w_noise, mu_w_field)
@@ -56,7 +57,10 @@ SCALARS = ('rate_replica_16', 'mu_plain', 'mu_bell', 'mu_noise', 'mu_field',
            'mu_w_prod', 'mu_rw', 'mu_seed', 'mu_polish', 'mu_reference',
            'mean_pauli', 'mean_w4', 'mean_d4', 'mean_stab3', 'mean_marginal_16',
            'real_pauli', 'real_w4', 'real_d4', 'chk_independent',
-           'chk_embedding', 'chk_trace', 'chk_lemma', 't_ref', 't_replica')
+           'chk_embedding', 'chk_trace', 'chk_lemma', 't_ref', 't_replica',
+           # written by scripts/replica_rate_xeval.py (absent before that stage)
+           'rate_first_16', 'mu_xeval', 'marginal_cols_16', 'xeval_rounds',
+           't_xeval')
 DERIVED = ('stored_mean_best', 'mu_w_eig', 'mean_best', 'real2', 'gain', 'ratio',
            'excess_mean', 'excess_marginal')
 KEYS = SCALARS + DERIVED
@@ -90,6 +94,8 @@ def read_point(f: Path) -> dict:
                 pass
     rec['stored_mean_best'] = _fmin(*stored)
     rec['label'] = str(d['label_16']) if 'label_16' in d.files else ''
+    rec['marginal_status'] = (str(d['marginal_status_16'])
+                              if 'marginal_status_16' in d.files else '')
     g = rec.get
     rate = g('rate_replica_16', NAN)
     rec['mu_w_eig'] = _fmin(g('mu_w_noise'), g('mu_w_field'))
@@ -128,6 +134,7 @@ def grid_arrays(model: str, recs, stride: int) -> dict:
     nx, ny = len(gix), len(giy)
     g = {k: np.full((nx, ny), NAN) for k in KEYS}
     label = np.full((nx, ny), '', dtype=object)
+    status = np.full((nx, ny), '', dtype=object)
     for pt, rec in recs:
         if pt['kind'] != 'grid':
             continue
@@ -136,9 +143,11 @@ def grid_arrays(model: str, recs, stride: int) -> dict:
             if k in rec:
                 g[k][i, j] = rec[k]
         label[i, j] = rec['label']
+        status[i, j] = rec.get('marginal_status', '')
     g['p1_vals'] = np.asarray(spec.p1_vals[gix], float)
     g['p2_vals'] = np.asarray(spec.p2_vals[giy], float)
     g['label'] = label.astype(str)
+    g['marginal_status'] = status.astype(str)
     return g
 
 
@@ -171,6 +180,20 @@ def power_law(x, y, x_min: float = 8.0) -> float:
     return float(np.polyfit(np.log(x[ok]), np.log(y[ok]), 1)[0])
 
 
+LATTICE = {1.0: '1D chain', 2.0: '2D square lattice', 3.0: '3D cubic lattice'}
+
+
+def model_title(spec, dim) -> str:
+    """spec.title with its lattice wording replaced by the lattice of this
+    run (the titles of the chain models say '1D chain' whatever --dims is)."""
+    name = LATTICE.get(float(dim), f'lattice dimension {float(dim):g}')
+    title = spec.title
+    for old in LATTICE.values():
+        if old in title:
+            return title.replace(old, name)
+    return title
+
+
 def line_title(spec, kind: str, fixed, tex: bool = False) -> str:
     n1, n2 = (spec.p1_label, spec.p2_label) if tex else (spec.p1_name, spec.p2_name)
     if kind == 'diag':
@@ -199,6 +222,34 @@ def summary(model: str, dim: float, recs, n_plan: int, lines: dict, specs) -> No
         print(f'  mean in the marginal frame <= two-replica rate: violated at '
               f'{bad}/{int(lem.sum())} points (min margin '
               f'{R["excess_marginal"][lem].min():.3e})', flush=True)
+    # why the lemma check has no value where it has none (status text of
+    # marginal_mean_rate; files of the first run carry none)
+    stat: dict = {}
+    for _, rec in recs:
+        s = rec.get('marginal_status', '')
+        key = 'no status stored' if not s else s.split(':')[0].split(' (')[0]
+        stat[key] = stat.get(key, 0) + 1
+    print('  lemma check status: ' + ', '.join(
+        f'{k} {v}' for k, v in sorted(stat.items(), key=lambda t: -t[1])),
+        flush=True)
+    for _, rec in recs:
+        s = rec.get('marginal_status', '')
+        if s and not s.startswith('ok'):
+            print(f'    first failure: {s}', flush=True)
+            break
+    # the cross-evaluation stage (scripts/replica_rate_xeval.py)
+    first = R['rate_first_16']
+    seen = np.isfinite(R['xeval_rounds'])
+    if seen.any():
+        better = np.isfinite(first) & (first - R['rate_replica_16'] > 1e-6)
+        drop = (first - R['rate_replica_16'])[better]
+        print(f'  cross-evaluation: {int(seen.sum())}/{len(recs)} points handled '
+              f'(last round {int(np.nanmax(R["xeval_rounds"]))}), frame replaced '
+              f'at {int(better.sum())}'
+              + (f', rate lowered by up to {drop.max():.4f} (median '
+                 f'{np.median(drop):.4f})' if better.any() else ''), flush=True)
+    else:
+        print('  cross-evaluation: not run on these files', flush=True)
     rate, real2, mean = R['rate_replica_16'], R['real2'], R['mean_best']
     ok = np.isfinite(rate) & np.isfinite(real2)
     if ok.any():
@@ -251,8 +302,8 @@ def plot_grid(model: str, dim: float, g: dict, n_found: int, n_plan: int,
     if len(xv) < 2 or len(yv) < 2:
         return
     fig, ax = plt.subplots(2, 4, figsize=(22.4, 9.6), constrained_layout=True)
-    fig.suptitle(f'{spec.title}\ntwo-replica noise average, lattice dimension '
-                 f'{float(dim):g}, per-bond rates (white: rate $=0$; '
+    fig.suptitle(f'{model_title(spec, dim)}\ntwo-replica noise average, lattice '
+                 f'dimension {float(dim):g}, per-bond rates (white: rate $=0$; '
                  f'{n_found}/{n_plan} points)', fontsize=12)
     F = g['rate_replica_16']
     n0 = int((np.abs(F) < CONTOUR_TOL).sum())
@@ -291,8 +342,9 @@ def plot_lines(model: str, dim: float, lines: dict, specs, png: Path) -> None:
     nrow = (len(specs) + ncol - 1) // ncol
     fig, axes = plt.subplots(nrow, ncol, figsize=(5.8 * ncol, 4.8 * nrow),
                              constrained_layout=True, squeeze=False)
-    fig.suptitle(f'{spec.title}\ntwo-replica noise average, lattice dimension '
-                 f'{float(dim):g}, per-bond rates along lines', fontsize=12)
+    fig.suptitle(f'{model_title(spec, dim)}\ntwo-replica noise average, lattice '
+                 f'dimension {float(dim):g}, per-bond rates along lines',
+                 fontsize=12)
     flat = list(axes.ravel())
     for ax in flat[len(specs):]:
         ax.set_axis_off()
@@ -311,7 +363,10 @@ def plot_lines(model: str, dim: float, lines: dict, specs, png: Path) -> None:
                 ('real2', '-.', r'one realisation: $2\times$ noise-free rate'),
                 ('mean_best', 'x', 'mean (zero where not shown)')):
             y = L[key]
-            ok = pos & np.isfinite(y) & (y > 1e-12)
+            # the mean is zero up to the optimiser's residual: below the zero
+            # tolerance of the panels it is not drawn ("zero where not shown")
+            floor = CONTOUR_TOL if key == 'mean_best' else 1e-12
+            ok = pos & np.isfinite(y) & (y > floor)
             if ok.any():
                 ax.loglog(x[ok], y[ok], style, label=lab, markersize=5)
         y = L['rate_replica_16']
@@ -349,7 +404,8 @@ def main() -> None:
         base = out_dir / f'{args.model}_{dim_tag(dim)}_replica'
         save = {f'grid_{k}': g[k] for k in KEYS}
         save.update(p1_vals=g['p1_vals'], p2_vals=g['p2_vals'],
-                    grid_label=g['label'])
+                    grid_label=g['label'],
+                    grid_marginal_status=g['marginal_status'])
         for name, L in lines.items():
             save[f'line_{name}_x'] = L['x']
             for k in KEYS:
