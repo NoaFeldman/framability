@@ -5,7 +5,7 @@ For a one-site frame S (4 x d, column 0 = identity) and pair decompositions, two
 families of columns of the symmetrised generator are fixed by two-site linear
 programs over the swap-symmetric pair elements e_cd = (s_c s_d + s_d s_c) / 2:
 
-    bulk vertex   n = N e_a            total cost (N / 2) v_aa
+    bulk vertex   n = N e_a               total cost (N / 2) v_aa
     corner        n = (N - 1) e_0 + e_a   total cost v_0a   (independent of N)
 
 with v_ab the cost of the column A e_ab.  Per pair, the symmetrised rate of S
@@ -25,9 +25,13 @@ weight w makes the transitions into identity-carrying elements cheap in the bulk
 columns (factor w) and the transitions out of them expensive in the corner
 columns (factor 1 / w).  In the pair picture both column families carry the same
 factor N / 2; here the corner carries rho = 2 / N.  The smallest column norm at
-the optimum and the corner cost C are reported, so one sees directly whether the
-bound wants weights that shrink with N.  --rho 0 removes the corner (pure L);
---rho 1 gives it the pair-picture weight.
+the optimum and the corner cost C are reported.
+
+Variants (--variants, all three by default)
+    base   rho = 2 / N, w_floor = 1e-3   the bound at size N, weights free
+    w0.2   rho = 2 / N, w_floor = 0.2    weights >= 1 / ln(100)
+    rho0   rho = 0,     w_floor = 1e-3   pure L, no corner
+A further one: --custom NAME:RHO:W_FLOOR (RHO = auto for 2 / N).
 
 Caveats
   * Lower bound within pair decompositions (the class used everywhere in the
@@ -37,18 +41,28 @@ Caveats
     is an upper estimate of the true minimum of the bound.
   * Real frames only.
 
+Layout.  A combo is (variant, grid point with a positive stored rate).  Task t
+of n takes combos t, t + n, ...  Every combo writes its own file, atomically,
+and finished combos are skipped, so tasks never collide and a re-submit resumes.
+
 Input : results_dicke_disorder/<family>_N<N>_M<M>_w0.00/pt_*.npz   (S_shared_<d>)
-Output: results_dicke_disorder/<family>_N<N>_sym_lmin[<tag>].npz and a printed summary.
+        results_dicke_disorder/<family>_N<N>_M<M>_panels.npz
+Output: results_dicke_disorder/<family>_N<N>_sym_lmin<tag>/pt_<ix>_<iy>.npz
+        results_dicke_disorder/<family>_N<N>_sym_lmin<tag>.npz      (--collect)
 
 Usage:
     python scripts/dicke_sym_frame_lmin.py --self_test_only
-    python scripts/dicke_sym_frame_lmin.py --jobs 8
-    python scripts/dicke_sym_frame_lmin.py --jobs 8 --rho 0 --tag _rho0
-    python scripts/dicke_sym_frame_lmin.py --jobs 8 --w_floor 0.2 --tag _w0.2
+    python scripts/dicke_sym_frame_lmin.py --count
+    python scripts/dicke_sym_frame_lmin.py --task_id 3 --n_tasks 200 --no_self_test
+    python scripts/dicke_sym_frame_lmin.py --collect
+    python scripts/dicke_sym_frame_lmin.py --jobs 8          # everything locally
+Cluster: bash scripts/submit_dicke_sym_lmin.sh
 """
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import sys
 import time
 from multiprocessing import Pool
@@ -69,6 +83,12 @@ ZERO_TOL = 1e-5      # rates below this count as zero (paper convention)
 GAIN_TOL = 1e-6      # differences below this count as no gain
 G_CAP = 10.0         # lower bound -G_CAP on the diagonal of an interior column
 IDENT = np.array([[1.0], [0.0], [0.0], [0.0]])
+
+VARIANTS = {
+    'base': {'tag': '', 'rho': None, 'w_floor': 1e-3},
+    'w0.2': {'tag': '_w0.2', 'rho': None, 'w_floor': 0.2},
+    'rho0': {'tag': '_rho0', 'rho': 0.0, 'w_floor': 1e-3},
+}
 
 
 # ---------------------------------------------------------------------------
@@ -188,11 +208,10 @@ def evaluate(S, A, rho, *, grads=True):
         sv[nb:] *= rho
         if grads:
             G[nb:] *= rho
-    out = {'v_bulk': v_bulk, 'v_corner': v_corner, 'sv': sv, 'G': G,
-           'L': max(0.0, float(v_bulk.max())),
-           'C': float(np.max(v_corner)) if rho > 0 else np.nan,
-           'J': max(0.0, float(sv.max()))}
-    return out
+    return {'v_bulk': v_bulk, 'v_corner': v_corner, 'sv': sv, 'G': G,
+            'L': max(0.0, float(v_bulk.max())),
+            'C': float(np.max(v_corner)) if rho > 0 else np.nan,
+            'J': max(0.0, float(sv.max()))}
 
 
 def corner_cost(S, A):
@@ -348,70 +367,207 @@ def self_test(family, N_model, M_species, seed=0):
 
 
 # ---------------------------------------------------------------------------
-#  One grid point
+#  One combo = (variant, grid point)
 # ---------------------------------------------------------------------------
 FIELDS = ('stored', 'J0', 'L0', 'C0', 'J', 'L', 'C', 'wmin0', 'wmin', 'pair_opt', 'U', 'seconds')
 
 
 def process_point(task):
-    (path, family, N, M_species, d_exts, rho, n_iter, n_rand, n_kicks, kick_scale,
-     w_floor, with_U, u_rand, seed) = task
+    (path, out_path, force, variant, family, N, M_species, d_exts, rho, w_floor, n_iter,
+     n_rand, n_kicks, kick_scale, with_U, u_rand, seed) = task
+    out_path = Path(out_path)
+    if out_path.exists() and not force:
+        return 'skipped'
     with np.load(path, allow_pickle=True) as z:
         rec = {k: z[k] for k in z.files}
     ix, iy = int(rec['ix']), int(rec['iy'])
-    out = {'ix': ix, 'iy': iy}
     A = build_ensemble(family, N, 0.0, M_species, float(rec['lam_ratio']), float(rec['y'])).As[0]
     rng = np.random.default_rng(seed + 1000 * ix + iy)
+    save = {'ix': ix, 'iy': iy, 'lam_ratio': float(rec['lam_ratio']), 'y': float(rec['y']),
+            'variant': variant, 'rho': rho, 'w_floor': w_floor}
     for d in d_exts:
         r = {k: np.nan for k in FIELDS}
         r['status'], r['start'] = 'ok', ''
-        out[d] = r
-        if f'S_shared_{d}' not in rec:
-            r['status'] = 'missing'
-            continue
-        S0 = np.asarray(rec[f'S_shared_{d}'])
-        if np.iscomplexobj(S0) and np.any(S0.imag != 0):
-            r['status'] = 'complex'
-            continue
-        S0 = np.real(S0).astype(float)
-        for key in (f'F_shared_cert_{d}', f'F_shared_{d}'):
-            if key in rec:
-                r['stored'] = float(rec[key])
+        S_opt = None
+        while True:                                     # single pass, 'break' = done with this d
+            if f'S_shared_{d}' not in rec:
+                r['status'] = 'missing'
                 break
-        if np.isfinite(r['stored']) and r['stored'] <= ZERO_TOL:
-            r['status'] = 'zero'
+            S0 = np.asarray(rec[f'S_shared_{d}'])
+            if np.iscomplexobj(S0) and np.any(S0.imag != 0):
+                r['status'] = 'complex'
+                break
+            S0 = np.real(S0).astype(float)
+            for key in (f'F_shared_cert_{d}', f'F_shared_{d}'):
+                if key in rec:
+                    r['stored'] = float(rec[key])
+                    break
+            if np.isfinite(r['stored']) and r['stored'] <= ZERO_TOL:
+                r['status'] = 'zero'
+                break
+            t0 = time.time()
+            ev0 = evaluate(S0, A, rho, grads=False)
+            if ev0 is None:
+                r['status'] = 'lp_failed'
+                break
+            r['J0'], r['L0'] = ev0['J'], ev0['L']
+            r['C0'] = corner_cost(S0, A)
+            r['wmin0'] = float(column_norms(S0[:, 1:]).min())
+            J, S, name = optimise_point(S0, A, rho, d, n_iter=n_iter, n_rand=n_rand,
+                                        n_kicks=n_kicks, kick_scale=kick_scale,
+                                        w_floor=w_floor, rng=rng)
+            ev = evaluate(S, A, rho, grads=False) if np.isfinite(J) else None
+            if ev is None:
+                r['status'] = 'lp_failed'
+                break
+            r['J'], r['L'], r['start'] = ev['J'], ev['L'], name
+            r['C'] = corner_cost(S, A)
+            r['wmin'] = float(column_norms(S[:, 1:]).min())
+            S_opt = S
+            if with_U and ev['J'] < r['stored'] - GAIN_TOL:
+                D2 = np.kron(S, S)
+                cols, H = scr.column_lps(D2, A @ D2)
+                if cols is not None:
+                    r['pair_opt'] = float(np.max(cols))
+                    Q, zero = scr.group_matrix(H, d)
+                    U, _ = scr.maximise_f(Q, zero, d, n_rand=u_rand, n_iter=2000, tol=1e-12, rng=rng)
+                    r['U'] = float(U)
+            r['seconds'] = time.time() - t0
+            break
+        for k in FIELDS:
+            save[f'{k}_{d}'] = r[k]
+        save[f'status_{d}'] = r['status']
+        save[f'start_{d}'] = r['start']
+        if S_opt is not None:
+            save[f'S_{d}'] = S_opt
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(out_path.name + f'.tmp{os.getpid()}')
+    with open(tmp, 'wb') as fh:
+        np.savez(fh, **save)
+    os.replace(tmp, out_path)
+    return 'done'
+
+
+# ---------------------------------------------------------------------------
+#  Combos, collect
+# ---------------------------------------------------------------------------
+def variant_rho(v, N):
+    return 2.0 / N if v['rho'] is None else float(v['rho'])
+
+
+def variant_dir(root, family, N, v):
+    return root / f'{family}_N{N}_sym_lmin{v["tag"]}'
+
+
+def point_files(root, family, N, M_species, d_exts):
+    """Stored point files of the uniform run whose rate is positive at some d."""
+    folder = root / f'{family}_N{N}_M{M_species}_w0.00'
+    files = sorted(folder.glob('pt_*.npz'))
+    if not files:
+        raise SystemExit(f'no point files in {folder}')
+    positive = None
+    pfile = root / f'{family}_N{N}_M{M_species}_panels.npz'
+    if pfile.exists():
+        with np.load(pfile, allow_pickle=True) as p:
+            iw = int(np.argmin(np.abs(np.asarray(p['widths'], float))))
+            for d in d_exts:
+                for key in (f'F_shared_cert_{d}', f'F_shared_{d}'):
+                    if key in p.files:
+                        F = np.asarray(p[key], float)[iw]
+                        m = ~(F <= ZERO_TOL)            # nan counts as positive
+                        positive = m if positive is None else (positive | m)
+                        break
+    keep = []
+    for f in files:
+        mm = re.fullmatch(r'pt_(\d+)_(\d+)\.npz', f.name)
+        if positive is not None and mm:
+            i, j = int(mm.group(1)), int(mm.group(2))
+            if i < positive.shape[0] and j < positive.shape[1] and not positive[i, j]:
+                continue
+        keep.append(f)
+    return keep
+
+
+def collect(root, family, N, M_species, d_exts, variants, n_expected):
+    panels = np.load(root / f'{family}_N{N}_M{M_species}_panels.npz', allow_pickle=True)
+    lam_vals, y_vals = panels['lam_ratio_vals'], panels['y_vals']
+    shape = (len(lam_vals), len(y_vals))
+    table = []
+    for name, v in variants.items():
+        folder = variant_dir(root, family, N, v)
+        files = sorted(folder.glob('pt_*.npz'))
+        rho = variant_rho(v, N)
+        print(f'\n===== variant {name}: rho = {rho:g}, w_floor = {v["w_floor"]:g}, '
+              f'{len(files)} / {n_expected} point files =====')
+        if not files:
             continue
-        t0 = time.time()
-        ev0 = evaluate(S0, A, rho, grads=False)
-        if ev0 is None:
-            r['status'] = 'lp_failed'
-            continue
-        r['J0'], r['L0'] = ev0['J'], ev0['L']
-        r['C0'] = corner_cost(S0, A)
-        r['wmin0'] = float(column_norms(S0[:, 1:]).min())
-        J, S, name = optimise_point(S0, A, rho, d, n_iter=n_iter, n_rand=n_rand, n_kicks=n_kicks,
-                                    kick_scale=kick_scale, w_floor=w_floor, rng=rng)
-        if not np.isfinite(J):
-            r['status'] = 'lp_failed'
-            continue
-        ev = evaluate(S, A, rho, grads=False)
-        if ev is None:
-            r['status'] = 'lp_failed'
-            continue
-        r['J'], r['L'], r['start'] = ev['J'], ev['L'], name
-        r['C'] = corner_cost(S, A)
-        r['wmin'] = float(column_norms(S[:, 1:]).min())
-        r['S'] = S
-        if with_U and J < r['stored'] - GAIN_TOL:
-            D2 = np.kron(S, S)
-            cols, H = scr.column_lps(D2, A @ D2)
-            if cols is not None:
-                r['pair_opt'] = float(np.max(cols))
-                Q, zero = scr.group_matrix(H, d)
-                U, _ = scr.maximise_f(Q, zero, d, n_rand=u_rand, n_iter=2000, tol=1e-12, rng=rng)
-                r['U'] = float(U)
-        r['seconds'] = time.time() - t0
-    return out
+        arr = {d: {k: np.full(shape, np.nan) for k in FIELDS} for d in d_exts}
+        status = {d: np.full(shape, '', dtype=object) for d in d_exts}
+        start = {d: np.full(shape, '', dtype=object) for d in d_exts}
+        frames = {d: np.full(shape + (4, d), np.nan) for d in d_exts}
+        for f in files:
+            with np.load(f, allow_pickle=True) as z:
+                i, j = int(z['ix']), int(z['iy'])
+                for d in d_exts:
+                    if f'status_{d}' not in z.files:
+                        continue
+                    for k in FIELDS:
+                        arr[d][k][i, j] = float(z[f'{k}_{d}'])
+                    status[d][i, j] = str(z[f'status_{d}'])
+                    start[d][i, j] = str(z[f'start_{d}'])
+                    if f'S_{d}' in z.files:
+                        frames[d][i, j] = z[f'S_{d}']
+        saved = {'lam_ratio_vals': lam_vals, 'y_vals': y_vals, 'rho': rho, 'w_floor': v['w_floor']}
+        for d in d_exts:
+            for k in FIELDS:
+                saved[f'{k}_{d}'] = arr[d][k]
+            saved[f'status_{d}'] = status[d].astype(str)
+            saved[f'start_{d}'] = start[d].astype(str)
+            saved[f'S_{d}'] = frames[d]
+        out = root / f'{family}_N{N}_sym_lmin{v["tag"]}.npz'
+        np.savez(out, **saved)
+
+        for d in d_exts:
+            st, a = status[d], arr[d]
+            done = (st == 'ok')
+            print(f'\nd_ext = {d}: {int(done.sum())} points optimised, {int((st == "zero").sum())} at zero '
+                  f'at this d_ext (skipped), {int((st == "lp_failed").sum())} LP failures')
+            if not done.any():
+                continue
+            stored, J, J0 = a['stored'][done], a['J'][done], a['J0'][done]
+            print(f'  bound at the stored frame, J0 / stored: median {np.median(J0 / stored):.3f}, '
+                  f'min {np.min(J0 / stored):.3f}')
+            print(f'  minimised bound,           J  / stored: median {np.median(J / stored):.3f}, '
+                  f'min {np.min(J / stored):.3f}, max {np.max(J / stored):.3f}')
+            for cut in (0.99, 0.9, 0.5):
+                print(f'    J < {cut:g} x stored at {int((J < cut * stored).sum())} / {int(done.sum())} points')
+            print(f'  summed over points: stored {stored.sum():.4f}, J {J.sum():.4f}')
+            zero = J <= ZERO_TOL
+            print(f'  bound at zero (J <= {ZERO_TOL:g}): {int(zero.sum())} points '
+                  f'(candidates for new zero-rate points)')
+            print(f'  smallest column norm: stored median {np.nanmedian(a["wmin0"][done]):.3f}, '
+                  f'optimum median {np.nanmedian(a["wmin"][done]):.3f}, '
+                  f'min {np.nanmin(a["wmin"][done]):.2e}; at the floor at '
+                  f'{int((a["wmin"][done] <= 1.01 * v["w_floor"]).sum())} points')
+            print(f'  corner cost C (total-rate units): stored median {np.nanmedian(a["C0"][done]):.3g}, '
+                  f'optimum median {np.nanmedian(a["C"][done]):.3g}, max {np.nanmax(a["C"][done]):.3g}; '
+                  f'C > 0 at {int((a["C"][done] > ZERO_TOL).sum())} points')
+            U = a['U'][done]
+            has = np.isfinite(U)
+            if has.any():
+                print(f'  upper estimate at the optimal frame ({int(has.sum())} points): U / stored median '
+                      f'{np.median(U[has] / stored[has]):.3f}, min {np.min(U[has] / stored[has]):.3f}; '
+                      f'U < stored at {int((U[has] < stored[has] - GAIN_TOL).sum())}, '
+                      f'U <= {ZERO_TOL:g} at {int((U[has] <= ZERO_TOL).sum())}')
+            print(f'  time per point: median {np.nanmedian(a["seconds"][done]):.0f} s, '
+                  f'max {np.nanmax(a["seconds"][done]):.0f} s')
+            table.append((name, d, int(done.sum()), float(np.median(J / stored)),
+                          float(J.sum() / stored.sum()), float(np.nanmedian(a['wmin'][done]))))
+        print(f'\nsaved {out}')
+    if table:
+        print('\nvariant   d_ext  points  median J/stored  sum J / sum stored  median smallest norm')
+        for name, d, n, med, tot, wm in table:
+            print(f'{name:<9s} {d:>5d}  {n:>6d}  {med:>15.3f}  {tot:>18.3f}  {wm:>20.3f}')
 
 
 # ---------------------------------------------------------------------------
@@ -422,122 +578,73 @@ def main():
     ap.add_argument('--M', type=int, default=4, help='species count in the run folder name')
     ap.add_argument('--d_exts', type=int, nargs='+', default=[8, 12])
     ap.add_argument('--results', default='results_dicke_disorder')
-    ap.add_argument('--jobs', type=int, default=1)
-    ap.add_argument('--rho', type=float, default=None,
-                    help='weight of the corner columns per pair; default 2 / N, 0 = pure L')
-    ap.add_argument('--w_floor', type=float, default=1e-3, help='smallest column norm allowed')
+    ap.add_argument('--variants', nargs='+', default=list(VARIANTS), choices=list(VARIANTS))
+    ap.add_argument('--custom', nargs='*', default=[], metavar='NAME:RHO:W_FLOOR',
+                    help='extra variants, RHO = auto for 2 / N')
+    ap.add_argument('--task_id', type=int, default=0)
+    ap.add_argument('--n_tasks', type=int, default=1)
+    ap.add_argument('--jobs', type=int, default=1, help='local worker processes')
+    ap.add_argument('--count', action='store_true', help='print the number of combos and exit')
+    ap.add_argument('--collect', action='store_true', help='merge the point files and summarise')
+    ap.add_argument('--force', action='store_true', help='recompute finished combos')
     ap.add_argument('--n_iter', type=int, default=60, help='bundle iterations per start')
     ap.add_argument('--n_rand', type=int, default=2, help='random starting frames')
     ap.add_argument('--n_kicks', type=int, default=2, help='kicked restarts of the incumbent')
     ap.add_argument('--kick_scale', type=float, default=0.05)
-    ap.add_argument('--stride', type=int, default=1, help='keep every stride-th grid index')
     ap.add_argument('--no_U', action='store_true', help='skip the upper estimate at the optimum')
     ap.add_argument('--u_rand', type=int, default=20)
-    ap.add_argument('--tag', default='', help='suffix of the output file name')
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--no_self_test', action='store_true')
     ap.add_argument('--self_test_only', action='store_true')
     args = ap.parse_args()
-    rho = 2.0 / args.N if args.rho is None else float(args.rho)
 
+    variants = {name: VARIANTS[name] for name in args.variants}
+    for spec in args.custom:
+        try:
+            name, rho_s, floor_s = spec.split(':')
+            variants[name] = {'tag': f'_{name}', 'rho': None if rho_s == 'auto' else float(rho_s),
+                              'w_floor': float(floor_s)}
+        except ValueError:
+            raise SystemExit(f'--custom {spec}: expected NAME:RHO:W_FLOOR')
+    root = REPO / args.results
+    d_exts = tuple(sorted(args.d_exts))
+
+    if args.self_test_only:
+        self_test(args.family, args.N, args.M)
+        return
+    files = point_files(root, args.family, args.N, args.M, d_exts)
+    combos = [(name, f) for name in variants for f in files]
+    if args.count:
+        print(len(combos))
+        return
+    if args.collect:
+        collect(root, args.family, args.N, args.M, d_exts, variants, len(files))
+        return
     if not args.no_self_test:
         self_test(args.family, args.N, args.M)
-    if args.self_test_only:
-        return
 
-    root = REPO / args.results
-    folder = root / f'{args.family}_N{args.N}_M{args.M}_w0.00'
-    files = sorted(folder.glob('pt_*.npz'))
-    if not files:
-        raise SystemExit(f'no point files in {folder}')
-    panels = np.load(root / f'{args.family}_N{args.N}_M{args.M}_panels.npz', allow_pickle=True)
-    lam_vals, y_vals = panels['lam_ratio_vals'], panels['y_vals']
-    shape = (len(lam_vals), len(y_vals))
-    d_exts = tuple(sorted(args.d_exts))
-    if args.stride > 1:
-        keep = []
-        for p in files:
-            with np.load(p, allow_pickle=True) as z:
-                if int(z['ix']) % args.stride == 0 and int(z['iy']) % args.stride == 0:
-                    keep.append(p)
-        files = keep
-    tasks = [(str(p), args.family, args.N, args.M, d_exts, rho, args.n_iter, args.n_rand,
-              args.n_kicks, args.kick_scale, args.w_floor, not args.no_U, args.u_rand, args.seed)
-             for p in files]
-    print(f'{args.family}, N = {args.N}: {len(tasks)} points, d_ext {list(d_exts)}, rho = {rho:g}, '
-          f'w_floor = {args.w_floor:g}, {args.jobs} job(s)', flush=True)
-
-    arr = {d: {k: np.full(shape, np.nan) for k in FIELDS} for d in d_exts}
-    status = {d: np.full(shape, '', dtype=object) for d in d_exts}
-    start = {d: np.full(shape, '', dtype=object) for d in d_exts}
-    frames = {d: np.full(shape + (4, d), np.nan) for d in d_exts}
-
-    def store(res):
-        i, j = res['ix'], res['iy']
-        for d in d_exts:
-            r = res[d]
-            for k in FIELDS:
-                arr[d][k][i, j] = r[k]
-            status[d][i, j] = r['status']
-            start[d][i, j] = r['start']
-            if 'S' in r:
-                frames[d][i, j] = r['S']
-
+    mine = combos[args.task_id::args.n_tasks]
+    tasks = []
+    for name, f in mine:
+        v = variants[name]
+        tasks.append((str(f), str(variant_dir(root, args.family, args.N, v) / f.name), args.force,
+                      name, args.family, args.N, args.M, d_exts, variant_rho(v, args.N),
+                      float(v['w_floor']), args.n_iter, args.n_rand, args.n_kicks, args.kick_scale,
+                      not args.no_U, args.u_rand, args.seed))
+    print(f'{args.family}, N = {args.N}: task {args.task_id} of {args.n_tasks}, {len(tasks)} of '
+          f'{len(combos)} combos, variants {list(variants)}, d_ext {list(d_exts)}', flush=True)
+    t0 = time.time()
     if args.jobs > 1:
         with Pool(args.jobs) as pool:
             for k, res in enumerate(pool.imap_unordered(process_point, tasks), 1):
-                store(res)
-                if k % 10 == 0:
-                    print(f'  {k}/{len(tasks)}', flush=True)
+                print(f'  {k}/{len(tasks)} {res} ({time.time() - t0:.0f} s)', flush=True)
     else:
         for k, t in enumerate(tasks, 1):
-            store(process_point(t))
-            if k % 10 == 0:
-                print(f'  {k}/{len(tasks)}', flush=True)
-
-    saved = {'lam_ratio_vals': lam_vals, 'y_vals': y_vals, 'rho': rho, 'w_floor': args.w_floor}
-    for d in d_exts:
-        for k in FIELDS:
-            saved[f'{k}_{d}'] = arr[d][k]
-        saved[f'status_{d}'] = status[d].astype(str)
-        saved[f'start_{d}'] = start[d].astype(str)
-        saved[f'S_{d}'] = frames[d]
-    out = root / f'{args.family}_N{args.N}_sym_lmin{args.tag}.npz'
-    np.savez(out, **saved)
-
-    for d in d_exts:
-        st = status[d]
-        a = arr[d]
-        done = (st == 'ok')
-        print(f'\nd_ext = {d}: {int(done.sum())} points optimised, {int((st == "zero").sum())} already at '
-              f'zero (skipped), {int((st == "lp_failed").sum())} LP failures')
-        if not done.any():
-            continue
-        stored, J, J0 = a['stored'][done], a['J'][done], a['J0'][done]
-        print(f'  bound at the stored frame, J0 / stored: median {np.median(J0 / stored):.3f}, '
-              f'min {np.min(J0 / stored):.3f}')
-        print(f'  minimised bound,           J  / stored: median {np.median(J / stored):.3f}, '
-              f'min {np.min(J / stored):.3f}, max {np.max(J / stored):.3f}')
-        for cut in (0.99, 0.9, 0.5):
-            print(f'    J < {cut:g} x stored at {int((J < cut * stored).sum())} / {int(done.sum())} points')
-        zero = J <= ZERO_TOL
-        print(f'  bound at zero (J <= {ZERO_TOL:g}): {int(zero.sum())} points '
-              f'(candidates for new zero-rate points)')
-        print(f'  smallest column norm: stored median {np.nanmedian(a["wmin0"][done]):.3f}, '
-              f'optimum median {np.nanmedian(a["wmin"][done]):.3f}, min {np.nanmin(a["wmin"][done]):.2e}; '
-              f'at the floor at {int((a["wmin"][done] <= 1.01 * args.w_floor).sum())} points')
-        print(f'  corner cost C (total-rate units): stored median {np.nanmedian(a["C0"][done]):.3g}, '
-              f'optimum median {np.nanmedian(a["C"][done]):.3g}, max {np.nanmax(a["C"][done]):.3g}; '
-              f'C > 0 at {int((a["C"][done] > ZERO_TOL).sum())} points')
-        U = a['U'][done]
-        has = np.isfinite(U)
-        if has.any():
-            print(f'  upper estimate at the optimal frame ({int(has.sum())} points): U / stored median '
-                  f'{np.median(U[has] / stored[has]):.3f}, min {np.min(U[has] / stored[has]):.3f}; '
-                  f'U < stored at {int((U[has] < stored[has] - GAIN_TOL).sum())}, '
-                  f'U <= {ZERO_TOL:g} at {int((U[has] <= ZERO_TOL).sum())}')
-        print(f'  time per point: median {np.nanmedian(a["seconds"][done]):.0f} s')
-    print(f'\nsaved {out}')
+            res = process_point(t)
+            print(f'  {k}/{len(tasks)} {res}: {mine[k - 1][0]} {Path(t[0]).name} '
+                  f'({time.time() - t0:.0f} s)', flush=True)
+    if args.n_tasks == 1:
+        collect(root, args.family, args.N, args.M, d_exts, variants, len(files))
 
 
 if __name__ == '__main__':
