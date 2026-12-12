@@ -1292,6 +1292,52 @@ MODELS['model17'] = ModelSpec(
     build=_build_model17, dim=MODEL17_Z // 2, lpdo_init='zero')
 
 
+# ryd_V3 / ryd_V10 (added 2026-12-12, no version bump: no existing model
+# changes): the nearest-neighbour Rydberg chain of the atom-array simulators
+# with on-site Z dephasing and NO decay (simulator regime: the decay of the
+# Rydberg state is about a thousand times weaker than the drive),
+#   H = sum_l [ (Omega/2) X_l - Delta n_l ] + V sum_<lk> n_l n_k,
+#   jump sqrt(gamma_phi) Z_l                                   (one-qubit)
+# with n = |1><1| (|1> = Rydberg, as model16) and Omega = 1 the unit.  With
+# n = (1 - Z)/2 this is the mixed-field Ising chain
+#   H = (V/4) sum ZZ + (Omega/2) sum X + (Delta/2 - z V/4) sum Z + const,
+# antiferromagnetic, with the longitudinal field vanishing at Delta = z V/2
+# (= V on the chain).  At Omega = 0 the Z2-ordered phase is 0 < Delta < 2V; for
+# V = 3 the whole ordered dome lies in the window, for V = 10 (strong
+# blockade) only its lower edge.
+# Grid: Delta in [-2, 8] step 0.25 (41) x gamma_phi in [0, 1.6] step 0.1 (17),
+# 697 points per V.  gamma_phi stops at 1.6: the coherences decay at 2
+# gamma_phi, so the Rabi oscillation is overdamped from gamma_phi = Omega on
+# and the window ends a little inside that regime.  The first scan
+# (scripts/rydberg_rate_worker.py) takes every second point (stride 2:
+# 21 x 9 = 189 per V).
+MODEL_RYDC_OMEGA = 1.0
+MODEL_RYDC_Z = 2                       # chain
+MODEL_RYDC_V = {'ryd_V3': 3.0, 'ryd_V10': 10.0}
+
+
+def _make_model_ryd_chain(V: float):
+    def build(delta: float, gamma_phi: float):
+        # H1 = Omega/2 X - Delta n ; H2 = V n n ; jump sqrt(gamma_phi) Z
+        H1 = 0.5 * MODEL_RYDC_OMEGA * _SX - delta * _N_RYD
+        H2 = V * np.kron(_N_RYD, _N_RYD)
+        jumps1 = [np.sqrt(gamma_phi) * _SZ]
+        return H1, H2, jumps1, []
+    return build
+
+
+for _name, _V in MODEL_RYDC_V.items():
+    MODELS[_name] = ModelSpec(
+        name=_name,
+        title=(r'$H=\frac{\Omega}{2}\sum X-\Delta\sum n+V\sum_{\langle lk\rangle}'
+               r'n_l n_k$,  jump $\sqrt{\gamma_\phi}\,Z$  '
+               rf'($\Omega$=1, $V$={_V:g}, chain, no decay)'),
+        p1_name='delta',     p1_label=r'$\Delta/\Omega$',      p1_vals=_arange(-2, 8, 0.25),
+        p2_name='gamma_phi', p2_label=r'$\gamma_\phi/\Omega$', p2_vals=_arange(0, 1.6, 0.1),
+        build=_make_model_ryd_chain(_V), dim=MODEL_RYDC_Z // 2, lpdo_init='zero')
+del _name, _V
+
+
 # ---------------------------------------------------------------------------
 #  Stored quantities and figure layout (shared by collect / refine_collect)
 # ---------------------------------------------------------------------------
