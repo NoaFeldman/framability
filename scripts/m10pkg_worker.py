@@ -14,11 +14,17 @@ missing point, so resubmitting the array fills holes.
 Usage (normally from scripts/m10pkg.slurm.sh):
     python scripts/m10pkg_worker.py --task_id 0 --n_tasks 200
     python scripts/m10pkg_worker.py --plan --n_tasks 200    # list the partition only
+    python scripts/m10pkg_worker.py --task_id 0 --plan_file results_m10pkg/plans/s1.json
+
+With --plan_file (scripts/m10pkg_plan.py --stage stage1) the task runs the
+jobs the plan gives it (only the unfinished ones, split by measured cost)
+instead of its share of the full partition.
 """
 from __future__ import annotations
 
 import argparse
 import heapq
+import json
 import sys
 import time
 from pathlib import Path
@@ -66,9 +72,19 @@ def main():
     ap.add_argument('--n_tasks', type=int, default=200)
     ap.add_argument('--plan', action='store_true',
                     help='print the partition and exit (computes nothing)')
+    ap.add_argument('--plan_file', default=None,
+                    help='plan of scripts/m10pkg_plan.py --stage stage1 (its n_tasks wins)')
     args = ap.parse_args()
     jobs = stage1_jobs()
-    bins = partition(jobs, args.n_tasks)
+    if args.plan_file:
+        plan = json.loads(Path(args.plan_file).read_text())
+        if plan['stage'] != 'stage1':
+            raise SystemExit(f'{args.plan_file} is a {plan["stage"]} plan, not stage1')
+        args.n_tasks = plan['n_tasks']
+        index = {job[1]: j for j, job in enumerate(jobs)}
+        bins = [[index[key] for key in b] for b in plan['bins']]
+    else:
+        bins = partition(jobs, args.n_tasks)
     if args.plan:
         loads = [sum(jobs[j][0] for j in b) for b in bins]
         per_scan = {}

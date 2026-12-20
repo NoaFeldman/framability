@@ -18,10 +18,17 @@ skipped, so resubmitting a round fills its holes.  Round r needs rounds
 Usage (normally from scripts/m10pkg_cross.slurm.sh):
     python scripts/m10pkg_cross_worker.py --round 1 --task_id 0 --n_tasks 200
     python scripts/m10pkg_cross_worker.py --round 1 --plan   # count the jobs only
+    python scripts/m10pkg_cross_worker.py --round 1 --task_id 0 \
+        --plan_file results_m10pkg/plans/c1.json
+
+With --plan_file (scripts/m10pkg_plan.py --stage cross --round R) the task
+runs the jobs the plan gives it (only those without a file, split by
+measured cost) instead of its round-robin share of the full list.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -59,7 +66,15 @@ def main():
     ap.add_argument('--n_tasks', type=int, default=200)
     ap.add_argument('--plan', action='store_true',
                     help='count the jobs of the round and exit (computes nothing)')
+    ap.add_argument('--plan_file', default=None,
+                    help='plan of scripts/m10pkg_plan.py --stage cross (its n_tasks wins)')
     args = ap.parse_args()
+    plan = None
+    if args.plan_file:
+        plan = json.loads(Path(args.plan_file).read_text())
+        if plan['stage'] != 'cross' or plan['round'] != args.round:
+            raise SystemExit(f'{args.plan_file} is not a plan of cross round {args.round}')
+        args.n_tasks = plan['n_tasks']
     t0 = time.time()
     jobs = round_jobs(args.round)
     print(f'[m10pkg cross] round {args.round}: {len(jobs)} jobs '
@@ -73,7 +88,11 @@ def main():
         return
     if not 0 <= args.task_id < args.n_tasks:
         raise SystemExit(f'task_id {args.task_id} not in 0..{args.n_tasks - 1}')
-    mine = jobs[args.task_id::args.n_tasks]
+    if plan is not None:
+        by_key = {f'{s}/{j["i"]}/{j["k"]}': (s, j) for s, j in jobs}
+        mine = [by_key[key] for key in plan['bins'][args.task_id]]
+    else:
+        mine = jobs[args.task_id::args.n_tasks]
     print(f'[m10pkg cross] task {args.task_id}/{args.n_tasks}: {len(mine)} jobs', flush=True)
     for scan, j in mine:
         f = cross_file(cfg.out_dir(scan), j['i'], j['k'])

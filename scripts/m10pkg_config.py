@@ -113,21 +113,31 @@ def scan_tasks(name: str) -> list:
     return make_norm_tasks(kw.pop('model'), kw.pop('points'), kw.pop('frames'), **kw)[0]
 
 
+# measured seconds per point on the cluster (run of 2026-12-19/20, package
+# f107fb8): (full search at a chain start, warm-started chain point)
+HEIS_SECONDS = {4: (61.0, 32.0), 8: (1550.0, 1020.0), 12: (3650.0, 3030.0)}
+
+
+def heis_seconds(d: int, first: bool) -> float:
+    """Seconds of one Heisenberg point at d_ext d (measured at 4, 8, 12;
+    power law (d / 4)^4.1 from d_ext = 4 otherwise)."""
+    if d in HEIS_SECONDS:
+        return HEIS_SECONDS[d][0 if first else 1]
+    base = HEIS_SECONDS[4][0 if first else 1]
+    return base * (d / 4.0) ** 4.1
+
+
 def task_cost(t: dict) -> float:
-    """Rough relative cost of one point (load balancing only)."""
+    """Estimated seconds of one point (load balancing; measured on the
+    cluster, see HEIS_SECONDS)."""
     s = t['series']
-    if s.frame == 'pauli':
-        return 0.01
-    if s.frame == 'weighted_pauli':
-        return 0.05
+    if s.frame in ('pauli', 'weighted_pauli'):
+        return 0.1
     if s.frame == 'stabilizer':
-        return 1.0
+        return 20.0
     if s.frame == 'product':
-        return 0.5
+        return 1.0
     d = t.get('d_ext') or s.d_ext
     if s.frame == 'schroedinger':
-        return 0.5 * d / 4
-    c = (d / 4.0) ** 2.5                 # complex LP cost grows fast with d_ext
-    if t.get('chain_pos') in (0, None):  # full search: DE / ladder
-        c *= 3.0
-    return c
+        return 90.0 * (d / 6.0) ** 2
+    return heis_seconds(d, t.get('chain_pos') in (0, None))

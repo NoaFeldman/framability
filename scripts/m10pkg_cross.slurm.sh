@@ -4,7 +4,8 @@
 #  (scripts/m10pkg_cross_worker.py).  ROUND=0 (d_ext 4 from Pauli / weighted
 #  Pauli), 1 (d_ext 8 from the smaller frames), 2 (d_ext 12).  Round r needs
 #  rounds 0..r-1 finished; scripts/submit_m10pkg_cross.sh chains them.
-#  Resubmitting a round fills its holes.
+#  Resubmitting a round fills its holes.  PLAN_FILE (from
+#  scripts/m10pkg_plan.py): run only the unfinished jobs, split by cost.
 #
 #      ROUND=1 sbatch scripts/m10pkg_cross.slurm.sh
 # ============================================================
@@ -27,4 +28,5 @@ export MPLCONFIGDIR="/tmp/matplotlib-${SLURM_JOB_ID}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 python scripts/m10pkg_cross_worker.py --round "$ROUND" \
-    --task_id "$SLURM_ARRAY_TASK_ID" --n_tasks "$N_TASKS"
+    --task_id "$SLURM_ARRAY_TASK_ID" --n_tasks "$N_TASKS" \
+    ${PLAN_FILE:+--plan_file "$PLAN_FILE"}

@@ -5,7 +5,9 @@
 #  All chains / fixed-frame points of the panel, line, d_ext and norm scans
 #  are split over the N_TASKS array tasks (balanced on a cost model); every
 #  point is written to results_m10pkg/<scan>/ when done, so resubmitting
-#  fills holes and resumes interrupted chains.
+#  fills holes and resumes interrupted chains.  PLAN_FILE (from
+#  scripts/m10pkg_plan.py, set by submit_m10pkg_cross.sh): run only the
+#  unfinished jobs, split by measured cost.
 #
 #      sbatch scripts/m10pkg.slurm.sh
 #  (or scripts/submit_m10pkg.sh, which chains the collect job)
@@ -27,4 +29,5 @@ cd "${SLURM_SUBMIT_DIR}"
 export MPLCONFIGDIR="/tmp/matplotlib-${SLURM_JOB_ID}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
-python scripts/m10pkg_worker.py --task_id "$SLURM_ARRAY_TASK_ID" --n_tasks "$N_TASKS"
+python scripts/m10pkg_worker.py --task_id "$SLURM_ARRAY_TASK_ID" --n_tasks "$N_TASKS" \
+    ${PLAN_FILE:+--plan_file "$PLAN_FILE"}
