@@ -28,6 +28,13 @@ Stages (--stage), each one array over the 165 points:
           and below), at d12 also the own d8 frame split; polish + hops.
           Written only if the certified rate drops by more than --min_gain.
           -> pt_<id>_<ir>_ref_d<m>_r<NN>.npz  (rate_<m>_prev = before)
+          --row_radius widens the along-row neighbours (default 2), --cross_rows
+          takes the neighbours (Delta index +-1, 0) from that many rows above and
+          below (default 1; 0 = every row).
+--rows <ir ...> restricts the points worked on to those rows (row indices of
+--gammas, which must stay the full list so the indices and file names match);
+the other rows are still read as neighbours.  Used by the row-refine run
+(scripts/submit_rydberg_trace_rows.sh).
 Output: <out_root>/trace_V<V>/  (ix = Delta index, iy = row index in every
 file name and header, so rate_complex_worker.best_in reads it).
 
@@ -62,7 +69,8 @@ import rydberg_cuts_worker as cw                                           # noq
 import rydberg_heavy12_worker as hw                                        # noqa: E402
 
 #   1.0 : first version (seed + refine on the fine (Delta, gamma_phi) rows)
-PIPELINE_VERSION = '1.0'
+#   1.1 : --rows, --row_radius, --cross_rows (row-refine run on gamma_phi 0.4, 0.8)
+PIPELINE_VERSION = '1.1'
 D_EXTS = (8, 12)
 TOL = rcw.TOL
 RATE_TOL = rcw.RATE_TOL
@@ -80,7 +88,11 @@ def point_list(args) -> list:
     """(id, ir) row by row; with fewer tasks than points, task t takes
     points t, t + n_chunks, ..."""
     deltas, gammas = fine_grid(args)
-    return [(i, r) for r in range(len(gammas)) for i in range(len(deltas))]
+    rows = range(len(gammas)) if not getattr(args, 'rows', None) else args.rows
+    bad = [r for r in rows if not 0 <= r < len(gammas)]
+    if bad:
+        sys.exit(f'--rows {bad} outside 0 .. {len(gammas) - 1} (rows of --gammas)')
+    return [(i, r) for r in rows for i in range(len(deltas))]
 
 
 def folder(args) -> Path:
@@ -190,8 +202,11 @@ def stage_seed(i: int, r: int, args) -> None:
 
 def neighbours(i: int, r: int, args) -> list:
     deltas, gammas = fine_grid(args)
-    cand = [(i + di, r) for di in (-2, -1, 1, 2)] + \
-           [(i + di, r + dr) for dr in (-1, 1) for di in (-1, 0, 1)]
+    rr = getattr(args, 'row_radius', 2)
+    cr = getattr(args, 'cross_rows', 1)
+    cr = len(gammas) if cr <= 0 else cr
+    cand = [(i + di, r) for di in range(-rr, rr + 1) if di] + \
+           [(i + di, r + dr) for dr in range(-cr, cr + 1) if dr for di in (-1, 0, 1)]
     return [(a, b) for a, b in cand if 0 <= a < len(deltas) and 0 <= b < len(gammas)]
 
 
@@ -309,6 +324,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--max_seconds_ref8', type=float, default=1200.0)
     p.add_argument('--max_seconds_ref12', type=float, default=3600.0)
     p.add_argument('--min_gain', type=float, default=1e-6)
+    p.add_argument('--rows', type=int, nargs='+', default=None,
+                   help='work only on these row indices (of --gammas)')
+    p.add_argument('--row_radius', type=int, default=2,
+                   help='refine: neighbours +-1 .. +-row_radius along the row')
+    p.add_argument('--cross_rows', type=int, default=1,
+                   help='refine: neighbours from this many rows above/below (0 = all)')
     return p
 
 
