@@ -202,7 +202,7 @@ def main() -> None:
             res = np.array([hinge_fit(deltas, R[m][r], win, args.b_step) for r in range(len(gammas))])
             fits[f'{kind}_b_{m}'], fits[f'{kind}_t_{m}'], fits[f'{kind}_rms_{m}'] = res.T
     root = Path(args.out_root)
-    tag = f'rydberg_trace_V{args.V:g}'
+    tag = f'rydberg_trace_V{args.V:g}{args.tag}'
     np.savez(root / f'{tag}.npz', deltas=deltas, gammas=gammas, V=args.V,
              **{f'rate_{m}': R[m] for m in tw.D_EXTS}, **fits)
     plot_rows(deltas, gammas, R, args, root / f'{tag}_rows.png')

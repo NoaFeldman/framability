@@ -35,6 +35,12 @@ Stages (--stage), each one array over the 165 points:
 --gammas, which must stay the full list so the indices and file names match);
 the other rows are still read as neighbours.  Used by the row-refine run
 (scripts/submit_rydberg_trace_rows.sh).
+--tag <suffix> writes to <out_root>/trace_V<V><suffix>/ instead (a separate
+set of rows, e.g. _lo for gamma_phi 0.1, 0.2, 0.3), and the collect then
+writes rydberg_trace_V<V><suffix>*.  --seed_trace <folder> adds, at seed and
+refine, the frames of an existing trace folder at the SAME Delta index (rows
+--seed_trace_rows), e.g. the gamma_phi = 0 and 0.4 rows of trace_V3; the two
+traces must share --d_min and --d_step.
 Output: <out_root>/trace_V<V>/  (ix = Delta index, iy = row index in every
 file name and header, so rate_complex_worker.best_in reads it).
 
@@ -70,7 +76,9 @@ import rydberg_heavy12_worker as hw                                        # noq
 
 #   1.0 : first version (seed + refine on the fine (Delta, gamma_phi) rows)
 #   1.1 : --rows, --row_radius, --cross_rows (row-refine run on gamma_phi 0.4, 0.8)
-PIPELINE_VERSION = '1.1'
+#   1.2 : --tag (separate folder), --seed_trace / --seed_trace_rows (starts from
+#         another trace folder at the same Delta)
+PIPELINE_VERSION = '1.2'
 D_EXTS = (8, 12)
 TOL = rcw.TOL
 RATE_TOL = rcw.RATE_TOL
@@ -96,7 +104,7 @@ def point_list(args) -> list:
 
 
 def folder(args) -> Path:
-    return Path(args.out_root) / f'trace_V{args.V:g}'
+    return Path(args.out_root) / f'trace_V{args.V:g}{getattr(args, "tag", "")}'
 
 
 def coarse_folder(args) -> Path:
@@ -156,6 +164,21 @@ def coarse_seeds(i: int, r: int, m: int, args) -> list:
     return out
 
 
+def trace_seeds(i: int, m: int, args) -> list:
+    """Frames (d_ext m and the other size) of another trace folder at the same
+    Delta index, rows --seed_trace_rows (read only)."""
+    src = getattr(args, 'seed_trace', None)
+    if not src:
+        return []
+    out = []
+    for y in args.seed_trace_rows:
+        for k in (m,) + tuple(x for x in D_EXTS if x != m):
+            S = rcw.best_in(Path(src), i, y, k)[1]
+            if S is not None:
+                out.append((f'trace ({i},{y}) d{k}', S))
+    return out
+
+
 def run_search(A, m: int, seeds, args, rng, t_end: float, best=(np.inf, None, '')):
     cands = rcw.evaluate_seeds(A, m, seeds)
     if not cands and best[1] is None:
@@ -181,7 +204,7 @@ def stage_seed(i: int, r: int, args) -> None:
         t0 = time.perf_counter()
         t_end = time.time() + getattr(args, f'max_seconds{m}')
         rng = np.random.default_rng([args.seed, i, r, m])
-        seeds = coarse_seeds(i, r, m, args)
+        seeds = coarse_seeds(i, r, m, args) + trace_seeds(i, m, args)
         smaller = [k for k in D_EXTS if k < m]
         for k in smaller:
             v_k, S_k, _ = rcw.best_in(fold, i, r, k)
@@ -228,6 +251,7 @@ def stage_refine(i: int, r: int, args) -> None:
         S = rcw.best_in(fold, a, b, m)[1]
         if S is not None:
             seeds.append((f'nb ({a},{b})', S))
+    seeds += trace_seeds(i, m, args)
     for k in D_EXTS:
         if k < m:
             S_k = rcw.best_in(fold, i, r, k)[1]
@@ -324,6 +348,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--max_seconds_ref8', type=float, default=1200.0)
     p.add_argument('--max_seconds_ref12', type=float, default=3600.0)
     p.add_argument('--min_gain', type=float, default=1e-6)
+    p.add_argument('--tag', default='', help='folder suffix: <out_root>/trace_V<V><tag>/')
+    p.add_argument('--seed_trace', default=None,
+                   help='another trace folder whose frames at the same Delta are starts')
+    p.add_argument('--seed_trace_rows', type=int, nargs='+', default=[0, 1, 2, 3, 4],
+                   help='row indices of --seed_trace to take')
     p.add_argument('--rows', type=int, nargs='+', default=None,
                    help='work only on these row indices (of --gammas)')
     p.add_argument('--row_radius', type=int, default=2,
