@@ -25,4 +25,4 @@ export CARGS="--out_root ${OUT_ROOT} --coarse_root ${COARSE_ROOT} --ds ${DS} --g
 mkdir -p logs "$STATE"
 
 COL=$(sbatch --parsable --job-name="${JP}_collect" --dependency="afterany:${AFTER}" --kill-on-invalid-dep=yes --export=ALL,STAGE=collect scripts/trace_ctl.slurm.sh)
-echo "$TAG final collect ${COL%%;*}; outputs ${OUT_ROOT}/model17_trace{.npz,_rows.png,_lines.png}"
+echo "$TAG final collect ${COL%%;*}, outputs ${OUT_ROOT}/model17_trace{.npz,_rows.png,_lines.png}"
