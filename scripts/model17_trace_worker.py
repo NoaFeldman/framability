@@ -280,7 +280,7 @@ def smoke(args) -> None:
             print(f'smoke: point {i} d{m} = {v:.5f}', flush=True)
     gs, ds = fine_grid(args)
     p1, p2 = m17.grid()
-    i = int(np.argmin(np.abs(gs - p1[8])))     # g = 1.6 is on both grids
+    i = int(np.argmin(np.abs(gs - p1[5])))     # g = 1.0 is on both grids (fine step 0.125, coarse 0.2)
     x, y = int(np.argmin(np.abs(p1 - gs[i]))), int(np.argmin(np.abs(p2 - ds[0])))
     if not (np.isclose(gs[i], p1[x]) and np.isclose(ds[0], p2[y])):
         raise RuntimeError('smoke: test point is not on the coarse grid')

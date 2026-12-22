@@ -33,13 +33,13 @@ export CARGS="--out_root ${OUT_ROOT} --coarse_root ${COARSE_ROOT} --V 3 --gammas
 mkdir -p logs "$STATE"
 
 A1=$(sbatch --parsable --job-name="${JP}_ref8_r${R1}" --dependency="afterok:${AFTER}" --kill-on-invalid-dep=yes --export=ALL,D_EXT=8,ROUND=${R1} scripts/rydberg_trace_lo_ref.slurm.sh)
-G1=$(sbatch --parsable --job-name="${JP}_gate8_r${R1}" --dependency="afterany:${A1%%;*}" --kill-on-invalid-dep=yes --export=ALL,STAGE=gate,D_EXT=8,ROUND=${R1} scripts/trace_ctl.slurm.sh)
+G1=$(sbatch --parsable --job-name="${JP}_gate8_r${R1}" --dependency="afterany:${A1%%;*},afterok:${AFTER}" --kill-on-invalid-dep=yes --export=ALL,STAGE=gate,D_EXT=8,ROUND=${R1} scripts/trace_ctl.slurm.sh)
 A2=$(sbatch --parsable --job-name="${JP}_ref12_r${R1}" --dependency="afterok:${G1%%;*}" --kill-on-invalid-dep=yes --export=ALL,D_EXT=12,ROUND=${R1} scripts/rydberg_trace_lo_ref.slurm.sh)
-G2=$(sbatch --parsable --job-name="${JP}_gate12_r${R1}" --dependency="afterany:${A2%%;*}" --kill-on-invalid-dep=yes --export=ALL,STAGE=gate,D_EXT=12,ROUND=${R1} scripts/trace_ctl.slurm.sh)
+G2=$(sbatch --parsable --job-name="${JP}_gate12_r${R1}" --dependency="afterany:${A2%%;*},afterok:${AFTER}" --kill-on-invalid-dep=yes --export=ALL,STAGE=gate,D_EXT=12,ROUND=${R1} scripts/trace_ctl.slurm.sh)
 A3=$(sbatch --parsable --job-name="${JP}_ref8_r${R2}" --dependency="afterok:${G2%%;*}" --kill-on-invalid-dep=yes --export=ALL,D_EXT=8,ROUND=${R2} scripts/rydberg_trace_lo_ref.slurm.sh)
-G3=$(sbatch --parsable --job-name="${JP}_gate8_r${R2}" --dependency="afterany:${A3%%;*}" --kill-on-invalid-dep=yes --export=ALL,STAGE=gate,D_EXT=8,ROUND=${R2} scripts/trace_ctl.slurm.sh)
+G3=$(sbatch --parsable --job-name="${JP}_gate8_r${R2}" --dependency="afterany:${A3%%;*},afterok:${AFTER}" --kill-on-invalid-dep=yes --export=ALL,STAGE=gate,D_EXT=8,ROUND=${R2} scripts/trace_ctl.slurm.sh)
 A4=$(sbatch --parsable --job-name="${JP}_ref12_r${R2}" --dependency="afterok:${G3%%;*}" --kill-on-invalid-dep=yes --export=ALL,D_EXT=12,ROUND=${R2} scripts/rydberg_trace_lo_ref.slurm.sh)
-G4=$(sbatch --parsable --job-name="${JP}_gate12_r${R2}" --dependency="afterany:${A4%%;*}" --kill-on-invalid-dep=yes --export=ALL,STAGE=gate,D_EXT=12,ROUND=${R2} scripts/trace_ctl.slurm.sh)
+G4=$(sbatch --parsable --job-name="${JP}_gate12_r${R2}" --dependency="afterany:${A4%%;*},afterok:${AFTER}" --kill-on-invalid-dep=yes --export=ALL,STAGE=gate,D_EXT=12,ROUND=${R2} scripts/trace_ctl.slurm.sh)
 
 echo "$TAG rounds ${R1}-${R2}: arrays ${A1%%;*} ${A2%%;*} ${A3%%;*} ${A4%%;*}, gates ${G1%%;*} ${G2%%;*} ${G3%%;*} ${G4%%;*}"
 echo "$TAG next segment: AFTER=${G4%%;*}"
