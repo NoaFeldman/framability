@@ -6,12 +6,11 @@
 #  one per task.
 #
 #    STAGE=seed                      d8 then d12 at every point
-#    STAGE=refine D_EXT=m ROUND=r    one refine round at d_ext m (8 or 12)
 #    STAGE=smoke                     two points, short budgets, into
-#                                    $OUT_ROOT/_smoke_trace (--array=0-0)
+#                                    $SMOKE_ROOT (--array=0-0)
+#  The refine rounds use scripts/model17_trace_ref.slurm.sh (shorter limit).
 #
-#  Driven by scripts/submit_model17_trace.sh; by hand, e.g.
-#      STAGE=seed sbatch --array=0-164 scripts/model17_trace.slurm.sh
+#  Submitted only by scripts/submit_model17_trace.sh (dependency chain).
 #
 #  Reads the coarse frames in $COARSE_ROOT/model17{,_real,_d12}/ (read only);
 #  writes $OUT_ROOT/model17_trace/.
@@ -19,6 +18,7 @@
 
 #SBATCH --job-name=m17t
 #SBATCH --ntasks=1
+#SBATCH --nodes=1
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=8G
 #SBATCH --time=03:30:00
@@ -26,7 +26,7 @@
 #SBATCH --output=logs/m17trace_%x_%A_%a.out
 #SBATCH --error=logs/m17trace_%x_%A_%a.err
 
-STAGE=${STAGE:?set STAGE (seed | refine | smoke)}
+STAGE=${STAGE:?set STAGE (seed | smoke)}
 OUT_ROOT=${OUT_ROOT:-results_rate_model17}
 COARSE_ROOT=${COARSE_ROOT:-results_rate_model17}
 DS=${DS:-"0.1 0.25 0.5 0.75 0.9"}
@@ -41,6 +41,7 @@ MAX_SECONDS8=${MAX_SECONDS8:-1800}
 MAX_SECONDS12=${MAX_SECONDS12:-7200}
 MAX_SECONDS_REF8=${MAX_SECONDS_REF8:-1200}
 MAX_SECONDS_REF12=${MAX_SECONDS_REF12:-3600}
+SMOKE_ROOT=${SMOKE_ROOT:-${OUT_ROOT}/_smoke_trace}
 
 source "${SLURM_SUBMIT_DIR}/.venv/bin/activate"
 cd "${SLURM_SUBMIT_DIR}"
@@ -51,9 +52,9 @@ COMMON=(--ds $DS --g_min "$G_MIN" --g_max "$G_MAX" --g_step "$G_STEP"
         --coarse_root "$COARSE_ROOT" --seed "$SEED")
 
 if [ "$STAGE" = "smoke" ]; then
-    echo "[model17 trace] smoke test into ${OUT_ROOT}/_smoke_trace"
+    echo "[model17 trace] smoke test into ${SMOKE_ROOT}"
     python scripts/model17_trace_worker.py --smoke "${COMMON[@]}" \
-        --out_root "${OUT_ROOT}/_smoke_trace"
+        --out_root "${SMOKE_ROOT}"
     rc=$?
     echo "[model17 trace] smoke test: exit code ${rc}"
     exit "$rc"
