@@ -1338,6 +1338,65 @@ for _name, _V in MODEL_RYDC_V.items():
 del _name, _V
 
 
+# xyz_g025 / xyz_g1 (added 2026-12-24, no version bump: no existing model
+# changes): the dissipative XYZ model of Lee, Gopalakrishnan & Lukin,
+# PRL 110, 257204 (2013) (cluster mean field: Jin et al., PRX 6, 031011 (2016)),
+#     H = sum_<ij> (Jx X X + Jy Y Y + Jz Z Z),   jumps sqrt(gamma) sigma_-^i.
+# The paper's sigma_- (decay to sigma_z = -1) maps to the repo's S^- = |0><1|
+# by a pi rotation about x, which leaves XX, YY, ZZ unchanged.
+# SCALED AXES: there is no one-site Hamiltonian term, so on a lattice of
+# coordination z the bond generator holds the XYZ coupling and gamma/z of the
+# decay on each site: it depends only on (Jx, Jy, Jz, g = gamma/z) for EVERY
+# lattice.  Jz = 1 is the unit; the model fixes g; build(Jx, Jy) returns the
+# terms of a z = 2 chain (dim = 1) with gamma = 2 g.
+# Mean field (derived 2026-12-24; linearised Bloch equations about the
+# all-down state, eigenvalues -gamma/2 +- 2 z sqrt((Jx - Jz)(Jz - Jy))):
+# FM iff (Jx - Jz)(Jz - Jy) > (g/4)^2, exact as z -> oo at fixed g.  Check:
+# Jx = 0.9, Jz = 1, gamma = 1, z = 4 gives Jy_c = 1 + 1/25.6 = 1.039 (Jin et
+# al.'s mean-field line; verified against the numerical Jacobian of the
+# one-site Bloch flow on the whole grid, both g).  Exact symmetry Jx <-> Jy (rotation by pi/2
+# about z; S^- only picks up a phase), so the rate map is mirror-symmetric
+# about the diagonal: a free noise check, and the min over the pair is a
+# certified bound.
+# g = 0.25 is the 2D literature value (gamma = 1, z = 4); there the MF
+# boundary hugs the lines Jx = 1, Jy = 1 (offset 1/256).  g = 1 moves it away
+# from them (offset 1/16, e.g. Jx = 1.25 at Jy = 0.75), so a kink on the MF
+# line can be told from one on the U(1) lines Jx = Jz, Jy = Jz.
+# Grid: Jx, Jy in [0, 2] step 0.05 (41 x 41); the first scan takes stride 2.
+MODEL_XYZ_JZ = 1.0
+MODEL_XYZ_Z = 2                        # the chain used to carry the bond generator
+MODEL_XYZ_G = {'xyz_g025': 0.25, 'xyz_g1': 1.0}
+
+
+def _make_model_xyz(g: float):
+    def build(jx: float, jy: float):
+        H2 = (jx * np.kron(_SX, _SX) + jy * np.kron(_SY, _SY)
+              + MODEL_XYZ_JZ * np.kron(_SZ, _SZ))
+        jumps1 = [np.sqrt(MODEL_XYZ_Z * g) * S_MINUS]          # sqrt(gamma) |0><1|
+        return None, H2, jumps1, []
+    return build
+
+
+def xyz_mean_field_jy(jx, g: float) -> np.ndarray:
+    """Mean-field FM/PM boundary Jy(Jx) = Jz - (g/4)^2 / (Jx - Jz) (Jz = 1;
+    both branches, nan at Jx = Jz).  FM between the branch and the line Jy = Jz."""
+    jx = np.asarray(jx, float)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return np.where(np.abs(jx - MODEL_XYZ_JZ) > 1e-12,
+                        MODEL_XYZ_JZ - (g / 4.0) ** 2 / (jx - MODEL_XYZ_JZ), np.nan)
+
+
+for _name, _g in MODEL_XYZ_G.items():
+    MODELS[_name] = ModelSpec(
+        name=_name,
+        title=(r'$H=\sum_{\langle ij\rangle}(J_x XX+J_y YY+J_z ZZ)$, jump $\sqrt{\gamma}\,\sigma_-$  '
+               rf'($J_z$=1, $\gamma/z$={_g:g}, any lattice; PRL 110, 257204)'),
+        p1_name='jx', p1_label=r'$J_x/J_z$', p1_vals=_arange(0, 2, 0.05),
+        p2_name='jy', p2_label=r'$J_y/J_z$', p2_vals=_arange(0, 2, 0.05),
+        build=_make_model_xyz(_g), dim=MODEL_XYZ_Z // 2, lpdo_init='zero')
+del _name, _g
+
+
 # ---------------------------------------------------------------------------
 #  Stored quantities and figure layout (shared by collect / refine_collect)
 # ---------------------------------------------------------------------------
