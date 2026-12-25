@@ -68,6 +68,8 @@ def main():
                     help='count the jobs of the round and exit (computes nothing)')
     ap.add_argument('--plan_file', default=None,
                     help='plan of scripts/m10pkg_plan.py --stage cross (its n_tasks wins)')
+    ap.add_argument('--max_jobs', type=int, default=None,
+                    help='stop after this many jobs (smoke test)')
     args = ap.parse_args()
     plan = None
     if args.plan_file:
@@ -93,6 +95,7 @@ def main():
         mine = [by_key[key] for key in plan['bins'][args.task_id]]
     else:
         mine = jobs[args.task_id::args.n_tasks]
+    mine = mine[:args.max_jobs]
     print(f'[m10pkg cross] task {args.task_id}/{args.n_tasks}: {len(mine)} jobs', flush=True)
     for scan, j in mine:
         f = cross_file(cfg.out_dir(scan), j['i'], j['k'])

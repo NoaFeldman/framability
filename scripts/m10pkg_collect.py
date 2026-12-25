@@ -41,10 +41,11 @@ from framability_rate import (plot_dext_panels, plot_norm_panels,       # noqa: 
                               run_sweep)
 
 ZERO_TOL = 1e-5
+RESULT_DIR = cfg.OUT_ROOT          # --result_dir: json files and figures go there
 
 
 def save(fig, name):
-    d = cfg.OUT_ROOT / 'figures'
+    d = RESULT_DIR / 'figures'
     d.mkdir(parents=True, exist_ok=True)
     for ext in ('png', 'pdf'):
         fig.savefig(d / f'{name}.{ext}', dpi=200, bbox_inches='tight')
@@ -60,7 +61,8 @@ def run(name, args):
               'norm': run_norm_scan}[name]
     print(f'[{name}] loading stage 1, refining ({args.refine_passes} passes)', flush=True)
     res = runner(**kw)
-    res.save(cfg.OUT_ROOT / f'{name}.json')
+    RESULT_DIR.mkdir(parents=True, exist_ok=True)
+    res.save(RESULT_DIR / f'{name}.json')
     if res.refine:
         print(f'  refine: {res.refine}', flush=True)
     return res
@@ -108,7 +110,25 @@ def figures_norm(res):
     save(fig, 'm10_norm')
 
 
+def check_complete():
+    """Stop unless every stage-1 point and cross-seeding round is on disk (the
+    drivers would otherwise compute what is missing inside this job)."""
+    import m10pkg_plan as plan                                           # noqa: E402
+    items, n_stale = plan.stage1_remaining()
+    left = sum(n for _, _, n in items)
+    if left or n_stale:
+        raise SystemExit(f'[m10pkg collect] stage 1 is not finished: {left} points '
+                         f'missing, {n_stale} of them from an older search revision')
+    for rnd in range(3):
+        n = len(plan.cross_remaining(rnd))
+        if n:
+            raise SystemExit(f'[m10pkg collect] cross round {rnd} is not finished: '
+                             f'{n} points missing')
+    print('[m10pkg collect] all points and cross rounds are on disk', flush=True)
+
+
 def main():
+    global RESULT_DIR
     ap = argparse.ArgumentParser()
     ap.add_argument('--scans', nargs='*', default=list(cfg.SCANS), choices=cfg.SCANS)
     ap.add_argument('--workers', type=int,
@@ -116,7 +136,15 @@ def main():
     ap.add_argument('--refine_passes', type=int, default=3)
     ap.add_argument('--refine_tol', type=float, default=1e-6)
     ap.add_argument('--progress', action='store_true')
+    ap.add_argument('--result_dir', default=None,
+                    help='folder of the json files and figures (default results_m10pkg)')
+    ap.add_argument('--require_complete', action='store_true',
+                    help='exit at once if any point or cross round is missing')
     args = ap.parse_args()
+    if args.result_dir:
+        RESULT_DIR = Path(args.result_dir)
+    if args.require_complete:
+        check_complete()
     draw = {'panel': figures_panel, 'line': figures_line, 'dext': figures_dext,
             'norm': figures_norm}
     for name in args.scans:

@@ -13,8 +13,8 @@
 #SBATCH --job-name=m10pkg_cross
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
-#SBATCH --mem=8G
-#SBATCH --time=24:00:00
+#SBATCH --mem=4G
+#SBATCH --time=12:00:00
 #SBATCH --array=0-199
 #SBATCH --output=logs/m10pkg_cross_%A_%a.out
 #SBATCH --error=logs/m10pkg_cross_%A_%a.err
@@ -29,4 +29,4 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 python scripts/m10pkg_cross_worker.py --round "$ROUND" \
     --task_id "$SLURM_ARRAY_TASK_ID" --n_tasks "$N_TASKS" \
-    ${PLAN_FILE:+--plan_file "$PLAN_FILE"}
+    ${PLAN_FILE:+--plan_file "$PLAN_FILE"} ${MAX_JOBS:+--max_jobs "$MAX_JOBS"}

@@ -13,9 +13,9 @@
 
 #SBATCH --job-name=m10pkg_collect
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=16G
-#SBATCH --time=24:00:00
+#SBATCH --cpus-per-task=2
+#SBATCH --mem=8G
+#SBATCH --time=02:00:00
 #SBATCH --output=logs/m10pkg_collect_%j.out
 #SBATCH --error=logs/m10pkg_collect_%j.err
 
@@ -28,4 +28,5 @@ export MPLCONFIGDIR="/tmp/matplotlib-${SLURM_JOB_ID}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 python scripts/m10pkg_collect.py --scans $SCANS --workers "$SLURM_CPUS_PER_TASK" \
-    --refine_passes "$REFINE_PASSES" --progress
+    --refine_passes "$REFINE_PASSES" --progress \
+    ${RESULT_DIR:+--result_dir "$RESULT_DIR"} ${REQUIRE_COMPLETE:+--require_complete}
