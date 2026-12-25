@@ -65,4 +65,4 @@ COL=$(sbatch --parsable --job-name="${JP}_collect" --dependency="afterany:${G8%%
 echo "$TAG smoke ${SM%%;*}, smoke collect ${SMC%%;*}, seed ${S1%%;*} and ${S2%%;*}, count ${CNT%%;*}"
 echo "$TAG rounds: arrays ${A1%%;*} ${A2%%;*} ${A3%%;*} ${A4%%;*} ${A5%%;*} ${A6%%;*} ${A7%%;*} ${A8%%;*}"
 echo "$TAG gates ${G1%%;*} ${G2%%;*} ${G3%%;*} ${G4%%;*} ${G5%%;*} ${G6%%;*} ${G7%%;*} ${G8%%;*}, collect ${COL%%;*}"
-echo "$TAG outputs: ${OUT_ROOT}/xyz_rows_xyz_g1{.npz,_rows.png}; progress: ${STATE}/progress.log"
+echo "$TAG outputs: ${OUT_ROOT}/xyz_rows_xyz_g1{.npz,_rows.png}, progress: ${STATE}/progress.log"
