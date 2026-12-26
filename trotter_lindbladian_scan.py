@@ -1397,6 +1397,82 @@ for _name, _g in MODEL_XYZ_G.items():
 del _name, _g
 
 
+# hcb_g01 (added 2026-12-26, no version bump: no existing model changes): the
+# driven-dissipative Bose-Hubbard lattice in the hard-core limit, in the
+# rotating frame of the drive (b = |0><1| = S^-, n = |1><1|):
+#     H = -J sum_<ij> (b_i^dag b_j + h.c.) - Delta sum_i n_i
+#         + (Omega/2) sum_i (b_i + b_i^dag),      jumps sqrt(gamma) b_i
+#       = -(J/2) sum_<ij> (XX + YY) + (Delta/2) sum Z + (Omega/2) sum X + const.
+# The only two-site term is the hopping, so (as model17 / xyz) the bond
+# generator depends only on d = Delta/zJ, w = Omega/zJ, g = gamma/zJ for every
+# lattice.  hcb_terms(d, w, g) returns the terms of a z = 2 chain with J = 1,
+# Delta = 2d, Omega = 2w, gamma = 2g.  (Only the bond generator is meant to be
+# used.)  Predictions made BEFORE any rate was computed
+# (scripts/hcb_predict.py, results_hcb_predict/, 2026-12-26):
+#   * rescaled Pauli has one kink line, d = 0 (fails filter test 3);
+#   * the exact level crossing of the bond Hamiltonian is the ellipse
+#     d^2 + w^2/2 = 1 (antisymmetric pair state, dark to the uniform drive);
+#     the exceptional points of the bond generator sit on it at small g;
+#   * the oscillation bound kinks on a larger, g-dependent arch;
+#   * mean-field bistability (roots of mz((d+mz)^2 + g^2/4 + w^2/2) =
+#     (d+mz)^2 + g^2/4) is a thin tongue in -0.8 < d < 0.05, w < 0.75 at
+#     g = 0.1, one-sided in d, on none of the lines above.
+# Added the same day, still before any rate (scripts/hcb_meanfield.py):
+#   * the uniform mean-field state has a static finite-wavevector (mostly
+#     staggered) instability in a lobe 0.1 < d < 0.9, 0.65 < w < 1.4 at
+#     g = 0.1 (smaller at g = 0.25, gone at g = 0.5); two-sublattice dynamics
+#     reach a staggered steady state there (|psi_A - psi_B| up to 0.59), with
+#     a coexistence margin below it.  Upper edge at small g: w^2 = 8 d (1 - d),
+#     where the staggered mode is resonant (d = <Z>).  One-sided, d > 0;
+#   * the ellipse is exact for the lattice: on rings of 2, 4, 6, 8 sites the
+#     highest level of H is degenerate between momentum 0 and pi on it (the
+#     outermost of N/2 crossings).  It runs through the middle of the lobe
+#     and is not its boundary.
+#   Literature (checked the same day): the lobe is the known canted
+#   antiferromagnetic mean-field phase of exactly this model (Wilson et al.,
+#   PRA 94, 033801 (2016), with limit cycles and an incommensurate region
+#   inside it; in 1D only short-range order survives).  The ellipse is the
+#   factorising-field line of the XX antiferromagnet in a tilted field
+#   (Dmitriev, Krivnov, PRB 70, 144414 (2004), their "classical line"): the
+#   highest state of H is an exact staggered product state there.  It is not
+#   a phase transition, and no driven-dissipative paper was found that
+#   mentions it.
+#   Prediction: a non-Pauli kink, if any, sits on the ellipse on both signs of
+#   d; the rate does not trace the lobe.  A one-sided kink on the lobe edge
+#   would contradict the spectral rule in the interesting direction.
+# Grid: d in [-1.6, 1.6] step 0.05 (65) x w in [0, 2] step 0.05 (41); the
+# first scan takes every second point (33 x 21 = 693), symmetric about d = 0.
+MODEL_HCB_J = 1.0
+MODEL_HCB_Z = 2                        # the chain used to carry the bond generator
+MODEL_HCB_G = {'hcb_g01': 0.1}
+
+
+def hcb_terms(d: float, w: float, g: float):
+    """(H1, H2, jumps1, jumps2) at Delta/zJ = d, Omega/zJ = w, gamma/zJ = g."""
+    H1 = -(MODEL_HCB_Z * d) * _N_RYD + 0.5 * (MODEL_HCB_Z * w) * _SX   # -Delta n + (Omega/2) X
+    H2 = -0.5 * MODEL_HCB_J * (np.kron(_SX, _SX) + np.kron(_SY, _SY))  # -J (b^dag b + h.c.)
+    jumps1 = [np.sqrt(MODEL_HCB_Z * g) * S_MINUS]                      # sqrt(gamma) b
+    return H1, H2, jumps1, []
+
+
+def _make_model_hcb(g: float):
+    def build(d: float, w: float):
+        return hcb_terms(d, w, g)
+    return build
+
+
+for _name, _g in MODEL_HCB_G.items():
+    MODELS[_name] = ModelSpec(
+        name=_name,
+        title=(r'$H=-J\sum_{\langle ij\rangle}(b_i^\dagger b_j+{\rm h.c.})-\Delta\sum n'
+               r'+\frac{\Omega}{2}\sum(b+b^\dagger)$, jump $\sqrt{\gamma}\,b$  '
+               rf'(hard core, $\gamma/zJ$={_g:g}, any lattice)'),
+        p1_name='d', p1_label=r'$\Delta/zJ$', p1_vals=_arange(-1.6, 1.6, 0.05),
+        p2_name='w', p2_label=r'$\Omega/zJ$', p2_vals=_arange(0, 2, 0.05),
+        build=_make_model_hcb(_g), dim=MODEL_HCB_Z // 2, lpdo_init='zero')
+del _name, _g
+
+
 # ---------------------------------------------------------------------------
 #  Stored quantities and figure layout (shared by collect / refine_collect)
 # ---------------------------------------------------------------------------
