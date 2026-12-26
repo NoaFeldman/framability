@@ -34,6 +34,20 @@ Stages (--stage), each one array over the 93 points:
 Output: <out_root>/rows_<model>/ (ix = Jx index, iy = row index in every file
 name and header, so rate_complex_worker.best_in reads it).
 
+Preset 'onset' (--preset onset; written 2026-12-26 after the d12 rows run):
+traces the onset of the gain over rescaled Pauli in the quadrant Jx, Jy > Jz.
+On rows Jy = 1.5, 2 it sits at Jx ~ 0.875-0.9, close to the mean-field FM
+boundary Jx_c = Jz - (g/4)^2 / (Jy - Jz) (0.875, 0.9375).  Rows Jy = 1.125 ..
+3 (MF Jx_c = 0.5 .. 0.969), Jx 0.4 .. 1.15 step 0.025, d8 only (d12 = d8 at
+the onset in the rows run); extra starts: the d8 frames of the rows run
+(--prev_rows) on the two nearest rows within +-prev_dx, and in refine the
+frames of the same Jx +-1 on the rows next to it (--cross_rows).
+d12 on a few rows (--d12_rows, --d12_jx; onset preset: Jy = 1.25, 1.5, 2.5,
+Jx 0.65 .. 1.05, 51 points) for filter test 1: stage seed12 (d12 seed from the
+point's d8 frame split / augmented, coarse, earlier-rows d12 frames, library)
+and refine rounds with --d_ext 12 run over these points only.
+Output: <out_root>/rows_<model>_onset/.
+
 Usage:
     python scripts/xyz_rows_worker.py --stage seed --task_id 0 --n_chunks 93
     python scripts/xyz_rows_worker.py --stage refine --d_ext 12 --round 1 --task_id 0 --n_chunks 93
@@ -56,7 +70,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from trotter_lindbladian_scan import MODEL_XYZ_G                            # noqa: E402
+from trotter_lindbladian_scan import MODEL_XYZ_G, MODEL_XYZ_JZ                         # noqa: E402
 from framability_rate import RATE_VERSION                                  # noqa: E402
 from framability_rate_global import RATE_GLOBAL_VERSION, frame_rate_value  # noqa: E402
 import rate_complex_worker as rcw                                          # noqa: E402
@@ -64,7 +78,10 @@ import rydberg_rate_worker as rw                                           # noq
 import rydberg_heavy12_worker as hw                                        # noqa: E402
 
 #   1.0 : first version (seed + refine on fine Jx rows of xyz_g1)
-PIPELINE_VERSION = '1.0'
+#   1.1 : presets (onset), --tag, --prev_rows starts, --cross_rows; smoke and
+#         refine follow --d_exts (rows-run behaviour unchanged)
+#   1.2 : d12 subset (--d12_rows, --d12_jx, stage seed12) for the onset preset
+PIPELINE_VERSION = '1.2'
 D_EXTS = (8, 12)
 TOL = rcw.TOL
 RATE_TOL = rcw.RATE_TOL
@@ -91,8 +108,31 @@ def point_list(args) -> list:
     return [(i, r) for r in range(len(jys)) for i in range(len(jxs))]
 
 
+def point_list_d12(args) -> list:
+    """(ix, ir) of the d12 subset: rows in --d12_rows, Jx in --d12_jx."""
+    if not args.d12_rows:
+        return []
+    jxs, jys = fine_grid(args)
+    rows = [r for r, y in enumerate(jys) if any(abs(y - z) < 1e-9 for z in args.d12_rows)]
+    lo, hi = args.d12_jx
+    return [(i, r) for r in rows for i in range(len(jxs)) if lo - 1e-9 <= jxs[i] <= hi + 1e-9]
+
+
+def uses_d12_subset(args) -> bool:
+    return bool(args.d12_rows) and (args.stage == 'seed12'
+                                    or (args.stage == 'refine' and args.d_ext == 12))
+
+
 def folder(args) -> Path:
-    return Path(args.out_root) / f'rows_{args.model}'
+    return Path(args.out_root) / f'rows_{args.model}{args.tag}'
+
+
+def prev_folder(args):
+    if not args.prev_rows:
+        return None
+    if args.prev_rows == 'auto':
+        return Path(args.out_root) / f'rows_{args.model}'
+    return Path(args.prev_rows)
 
 
 def coarse_folder(args) -> Path:
@@ -159,6 +199,50 @@ def coarse_seeds(i: int, r: int, m: int, args) -> list:
     return out
 
 
+_PREV_INDEX: dict = {}
+
+
+def prev_index(fold: Path) -> dict:
+    """(ix, iy) -> (Jx, Jy) of the points of an earlier rows run (headers of
+    its d8 seed files), cached."""
+    key = str(fold)
+    if key not in _PREV_INDEX:
+        idx = {}
+        for f in sorted(fold.glob('pt_*_seed_d8.npz')) if fold.is_dir() else []:
+            if '.tmp' in f.name:
+                continue
+            try:
+                d = np.load(f, allow_pickle=True)
+                idx[(int(d['ix']), int(d['iy']))] = (float(d['jx']), float(d['jy']))
+            except Exception:                               # noqa: BLE001
+                continue
+        _PREV_INDEX[key] = idx
+    return _PREV_INDEX[key]
+
+
+def prev_seeds(i: int, r: int, m: int, args) -> list:
+    """Best frames (d_ext <= m) of an earlier rows run on its two rows nearest
+    in Jy, within +-prev_dx in Jx (read only)."""
+    fold = prev_folder(args)
+    if fold is None:
+        return []
+    idx = prev_index(fold)
+    if not idx:
+        return []
+    jxs, jys = fine_grid(args)
+    x, y = float(jxs[i]), float(jys[r])
+    near = sorted({v[1] for v in idx.values()}, key=lambda v: abs(v - y))[:2]
+    out = []
+    for (a, b), (px, py) in sorted(idx.items()):
+        if py in near and abs(px - x) <= args.prev_dx + 1e-9:
+            for k in (12, 8):
+                if k <= m:
+                    S = rcw.best_in(fold, a, b, k)[1]
+                    if S is not None:
+                        out.append((f'prev rows (Jx {px:g}, Jy {py:g}) d{k}', np.asarray(S)))
+    return out
+
+
 def run_search(A, m: int, seeds, args, rng, t_end: float, best=(np.inf, None, '')):
     cands = rcw.evaluate_seeds(A, m, seeds)
     if not cands and best[1] is None:
@@ -173,18 +257,18 @@ def run_search(A, m: int, seeds, args, rng, t_end: float, best=(np.inf, None, ''
 # ---------------------------------------------------------------------------
 #  Stages
 # ---------------------------------------------------------------------------
-def stage_seed(i: int, r: int, args) -> None:
+def stage_seed(i: int, r: int, args, d_exts=None) -> None:
     fold = folder(args)
     A = generator(i, r, args)
     hdr = header(i, r, args)
-    for m in args.d_exts:
+    for m in (d_exts or args.d_exts):
         out_f = fold / f'pt_{i:03d}_{r:03d}_seed_d{m}.npz'
         if out_f.exists() and not args.force:
             continue
         t0 = time.perf_counter()
         t_end = time.time() + getattr(args, f'max_seconds{m}')
         rng = np.random.default_rng([args.seed, i, r, m])
-        seeds = coarse_seeds(i, r, m, args)
+        seeds = coarse_seeds(i, r, m, args) + prev_seeds(i, r, m, args)
         for k in [k for k in D_EXTS if k < m]:
             S_k = rcw.best_in(fold, i, r, k)[1]
             if S_k is not None:
@@ -203,9 +287,13 @@ def stage_seed(i: int, r: int, args) -> None:
 
 
 def neighbours(i: int, r: int, args) -> list:
-    jxs, _ = fine_grid(args)
-    return [(i + d, r) for d in range(-args.row_radius, args.row_radius + 1)
-            if d and 0 <= i + d < len(jxs)]
+    jxs, jys = fine_grid(args)
+    out = [(i + d, r) for d in range(-args.row_radius, args.row_radius + 1)
+           if d and 0 <= i + d < len(jxs)]
+    if args.cross_rows:
+        out += [(i + d, r + e) for e in (-1, 1) for d in (-1, 0, 1)
+                if 0 <= r + e < len(jys) and 0 <= i + d < len(jxs)]
+    return out
 
 
 def stage_refine(i: int, r: int, args) -> None:
@@ -245,7 +333,11 @@ def stage_refine(i: int, r: int, args) -> None:
           f'({time.perf_counter() - t0:.0f}s)', flush=True)
 
 
-STAGES = {'seed': stage_seed, 'refine': stage_refine}
+def stage_seed12(i: int, r: int, args) -> None:
+    stage_seed(i, r, args, d_exts=[12])
+
+
+STAGES = {'seed': stage_seed, 'seed12': stage_seed12, 'refine': stage_refine}
 
 
 # ---------------------------------------------------------------------------
@@ -266,24 +358,42 @@ def smoke(args) -> None:
         raise RuntimeError(f'smoke: no coarse frames in {cf}')
     if not coarse_seeds(0, 0, 8, args):
         raise RuntimeError('smoke: no coarse starts found for point (0, 0)')
+    if prev_folder(args) is not None:
+        i_mid = int(np.argmin(np.abs(fine_grid(args)[0] - MODEL_XYZ_JZ)))
+        n_prev = len(prev_seeds(i_mid, 0, 8, args))
+        print(f'smoke: {n_prev} start(s) from the earlier rows run {prev_folder(args)}', flush=True)
+        if not n_prev:
+            raise RuntimeError(f'smoke: no starts from {prev_folder(args)}')
     args.force = True
     args.split_draws, args.n_polish, args.polish_iters, args.hops = 1, 1, 2, 1
     args.max_seconds8 = args.max_seconds12 = 600.0
     args.max_seconds_ref8 = args.max_seconds_ref12 = 300.0
     for i in (0, 1):
         stage_seed(i, 0, args)
-    for m in D_EXTS:
+    for m in args.d_exts:
         args.d_ext, args.round = m, 1
         for i in (0, 1):
             stage_refine(i, 0, args)
     for i in (0, 1):
-        for m in D_EXTS:
+        for m in args.d_exts:
             v = rcw.best_in(folder(args), i, 0, m)[0]
             if not np.isfinite(v):
                 raise RuntimeError(f'smoke: no finite d{m} rate at point {i}')
             print(f'smoke: point {i} d{m} = {v:.5f}', flush=True)
+    d12 = point_list_d12(args)
+    if d12:                                   # the d12 subset: one point, seed12 + one d12 round
+        i12, r12 = d12[0]
+        stage_seed(i12, r12, args)            # its d8 frame first (split / augment start)
+        stage_seed12(i12, r12, args)
+        args.d_ext, args.round = 12, 1
+        stage_refine(i12, r12, args)
+        v = rcw.best_in(folder(args), i12, r12, 12)[0]
+        if not np.isfinite(v):
+            raise RuntimeError(f'smoke: no finite d12 rate at d12 point ({i12},{r12})')
+        print(f'smoke: d12 subset point ({i12},{r12}) d12 = {v:.5f} '
+              f'({len(d12)} d12 points in all)', flush=True)
     jxs, jys = fine_grid(args)
-    S = rcw.best_in(folder(args), 0, 0, 12)[1]
+    S = rcw.best_in(folder(args), 0, 0, max(args.d_exts))[1]
     a, b = mirror_check(np.asarray(S), float(jxs[0]), float(jys[0]), args.model)
     print(f'smoke: mirror check {a:.6f} vs {b:.6f}', flush=True)
     if abs(a - b) > 1e-6 * max(1.0, abs(a)):
@@ -294,9 +404,38 @@ def smoke(args) -> None:
 # ---------------------------------------------------------------------------
 #  Main
 # ---------------------------------------------------------------------------
+PRESETS = {
+    'rows': {},
+    'onset': dict(rows_jy=[1.125, 1.25, 1.375, 1.5, 1.75, 2.0, 2.5, 3.0],
+                  jx_min=0.4, jx_max=1.15, jx_step=0.025, d_exts=[8], tag='_onset',
+                  prev_rows='auto', cross_rows=True, max_seconds8=1800.0,
+                  max_seconds_ref8=1500.0, row_radius=8,
+                  d12_rows=[1.25, 1.5, 2.5], d12_jx=[0.65, 1.05],
+                  max_seconds12=7200.0, max_seconds_ref12=6000.0),
+}
+
+
+def parse(p: argparse.ArgumentParser, argv=None):
+    """Parse with the defaults of --preset (explicit flags still win)."""
+    pre, _ = p.parse_known_args(argv)
+    p.set_defaults(**PRESETS[pre.preset])
+    return p.parse_args(argv)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser()
+    p.add_argument('--preset', choices=sorted(PRESETS), default='rows',
+                   help='grid and starts: rows (the d12 rows check) or onset')
     p.add_argument('--stage', choices=sorted(STAGES), default='seed')
+    p.add_argument('--tag', default='', help='suffix of the output folder rows_<model><tag>')
+    p.add_argument('--prev_rows', default='',
+                   help="earlier rows folder whose frames are starts ('auto': <out_root>/rows_<model>)")
+    p.add_argument('--prev_dx', type=float, default=0.05)
+    p.add_argument('--d12_rows', type=float, nargs='*', default=[],
+                   help='rows (Jy) of the d12 subset (stage seed12, refine --d_ext 12)')
+    p.add_argument('--d12_jx', type=float, nargs=2, default=[0.65, 1.05])
+    p.add_argument('--cross_rows', action='store_true',
+                   help='refine: also the frames at Jx, Jx +- 1 step on the rows next to it')
     p.add_argument('--model', default='xyz_g1', choices=sorted(MODEL_XYZ_G))
     p.add_argument('--rows_jy', type=float, nargs='+', default=[0.5, 1.5, 2.0])
     p.add_argument('--jx_min', type=float, default=0.5)
@@ -332,11 +471,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    args = build_parser().parse_args()
+    args = parse(build_parser())
+    if args.d_ext not in args.d_exts and args.stage == 'refine' and not uses_d12_subset(args):
+        sys.exit(f'--d_ext {args.d_ext} is not in --d_exts {args.d_exts}')
     if args.smoke:
         smoke(args)
         return
-    pts = point_list(args)
+    pts = point_list_d12(args) if uses_d12_subset(args) else point_list(args)
     n = max(args.n_chunks, 1)
     if args.dry_run:
         jxs, jys = fine_grid(args)
@@ -345,11 +486,19 @@ def main() -> None:
               f'Jx {jxs[0]:g} .. {jxs[-1]:g} step {args.jx_step:g}; rows Jy '
               f'{", ".join(f"{y:g}" for y in jys)}) over {n} tasks '
               f'({min(sizes)} to {max(sizes)} per task)')
-        print(f'  coarse frames from {coarse_folder(args)}; output {folder(args)}')
+        print(f'  coarse frames from {coarse_folder(args)}; earlier rows {prev_folder(args)}; '
+              f'output {folder(args)}; d_ext {args.d_exts}')
+        d12 = point_list_d12(args)
+        if d12:
+            print(f'  d12 subset: {len(d12)} points (rows Jy {args.d12_rows}, Jx {args.d12_jx[0]:g} .. '
+                  f'{args.d12_jx[1]:g}); first {d12[0]}, last {d12[-1]}')
         for t in list(range(min(n, 3))) + ([n - 1] if n > 3 else []):
             print(f'  task {t}: ' + ', '.join(f'(Jx {jxs[i]:g}, Jy {jys[r]:g})'
                                              for i, r in pts[t::n]))
-        i, r = 11, 1
+        i, r = min(11, len(jxs) - 1), min(1, len(jys) - 1)
+        print(f'  d8 starts from earlier rows: '
+              + (', '.join(lab for lab, _ in prev_seeds(i, r, 8, args)) or 'none'))
+        print(f'  refine neighbours of ({i},{r}): {neighbours(i, r, args)}')
         print(f'  d8 starts of (Jx {jxs[i]:g}, Jy {jys[r]:g}) from the coarse map: '
               + (', '.join(lab for lab, _ in coarse_seeds(i, r, 8, args)) or 'none (no coarse files here)'))
         return
